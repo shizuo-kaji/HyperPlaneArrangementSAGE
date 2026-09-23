@@ -1,8 +1,7 @@
 import itertools
 import numpy as np
-from sage.rings.rational_field import QQ
 from sage.rings.integer_ring import ZZ
-from sage.matrix.constructor import matrix, zero_matrix
+from sage.matrix.constructor import matrix
 from sage.modules.free_module_element import zero_vector
 from sage.combinat.composition import Compositions
 from sage.matrix.args import MatrixArgs

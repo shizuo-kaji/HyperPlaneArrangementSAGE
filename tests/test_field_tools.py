@@ -1,5 +1,6 @@
 import numpy as np
 
+from hyperplane_arrangements import field_tools as ft
 from hyperplane_arrangements.field_tools import (
     boundary_samples,
     distance_to_segment,
@@ -68,3 +69,19 @@ def test_unconstrained_polynomial_fit_round_trips_linear_field():
     coeffs = fit_unconstrained_polynomial(points, vectors, degree=1)
     predicted = evaluate_polynomial_field(coeffs, points, degree=1)
     assert np.allclose(predicted, vectors)
+
+
+def test_samplers_accept_sage_integer_seeds():
+    """Under the Sage kernel every integer literal is a Sage ``Integer``.
+
+    ``np.random.default_rng`` rejects those outright, so the helpers must coerce
+    the seed rather than making every notebook call site wrap it in ``int()``.
+    """
+    from sage.all import Integer
+
+    vertices = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)]
+    pts = ft.sample_random_points_in_polygon(vertices, 5, seed=Integer(4321))
+    assert pts.shape == (5, 2)
+    # the coercion must not change the stream
+    same = ft.sample_random_points_in_polygon(vertices, 5, seed=4321)
+    assert np.allclose(pts, same)

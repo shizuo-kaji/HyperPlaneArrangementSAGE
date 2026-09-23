@@ -288,7 +288,6 @@ def mobius_region_count(flats: Sequence[Flat], ell: int) -> int:
     """
     order = sorted(range(len(flats)), key=lambda i: flats[i].rank)
     mu: List[int] = [0] * len(flats)
-    by_rank: List[List[int]] = []
     for idx in order:
         F = flats[idx]
         if F.rank == 0:
@@ -504,32 +503,10 @@ class GreedyCutAllSolverND:
         if radius == 0:
             yield tuple([ZERO] * self.ell)
             return
-        import itertools as _it
         rng = range(-radius, radius + 1)
-        for coords in _it.product(rng, repeat=self.ell):
+        for coords in itertools.product(rng, repeat=self.ell):
             if max(abs(c) for c in coords) == radius:
                 yield tuple(Fraction(c) for c in coords)
-
-
-def minchamber_nd(
-    normals: Iterable[Sequence[int]],
-    max_counts: Iterable[int],
-    **kwargs,
-) -> int:
-    r"""Return ``minchamber(P, m)`` -- the minimal region count over ``Arr(P, m)``
-    as found by :class:`GreedyCutAllSolverND` (an upper bound for ``ell >= 3``)."""
-    solver = GreedyCutAllSolverND(normals, max_counts, **kwargs)
-    results = solver.solve_all()
-    target = solver.max_counts
-    sol = results.get(target)
-    if sol is None:
-        for counts, s in results.items():
-            if sorted(counts) == sorted(target):
-                sol = s
-                break
-    if sol is None:
-        raise RuntimeError("solver did not reach the full count vector")
-    return sol.regions
 
 
 def solve_minimal_nd(
@@ -537,7 +514,11 @@ def solve_minimal_nd(
     max_counts: Iterable[int],
     **kwargs,
 ) -> SolutionND:
-    """Like :func:`minchamber_nd` but return the full :class:`SolutionND`."""
+    r"""Return the minimal :class:`SolutionND` over ``Arr(P, m)``.
+
+    The solver merges and reorders directions, so the target count vector is
+    looked up by exact match first and then, as a fallback, as a multiset.
+    """
     solver = GreedyCutAllSolverND(normals, max_counts, **kwargs)
     results = solver.solve_all()
     target = solver.max_counts
@@ -552,9 +533,58 @@ def solve_minimal_nd(
     return sol
 
 
+def minchamber_nd(
+    normals: Iterable[Sequence[int]],
+    max_counts: Iterable[int],
+    **kwargs,
+) -> int:
+    r"""Return ``minchamber(P, m)`` -- the minimal region count over ``Arr(P, m)``
+    as found by :class:`GreedyCutAllSolverND` (an upper bound for ``ell >= 3``)."""
+    return solve_minimal_nd(normals, max_counts, **kwargs).regions
+
+
 # --------------------------------------------------------------------------- #
 # Exhaustive verifier (small instances) -- an independent oracle for the greedy
 # --------------------------------------------------------------------------- #
+
+def _offset_search_space(normals, max_counts, pool, max_configs):
+    r"""Canonicalise the directions and enumerate the offset assignments to try.
+
+    Shared by :func:`min_region_exhaustive` and :func:`enumerate_minimal_configs`,
+    which differ only in what they do with each configuration.
+
+    Offsets are drawn from ``pool`` (default ``0 .. N``).  Region count is
+    translation-invariant, so we may assume ``0`` sits among the first
+    direction's offsets -- a gauge that cuts the search without losing any
+    combinatorial type.  Raises if the product exceeds ``max_configs``.
+
+    Returns ``(normals, max_counts, choices)`` where ``choices[i]`` lists the
+    admissible offset tuples for direction ``i``.
+    """
+    normals, max_counts = merge_normals_nd(normals, max_counts)
+    N = sum(max_counts)
+    if pool is None:
+        pool = list(range(N + 1))
+    pool_f = [Fraction(int(p)) for p in pool]
+    zero = Fraction(0)
+
+    choices: List[List[Tuple[Fraction, ...]]] = []
+    total = 1
+    for idx, a in enumerate(max_counts):
+        if a > len(pool_f):
+            raise ValueError(f"pool too small for multiplicity {a}")
+        combos = list(itertools.combinations(pool_f, a))
+        if idx == 0 and zero in pool_f:
+            combos = [c for c in combos if zero in c]
+        choices.append(combos)
+        total *= len(combos)
+    if total > max_configs:
+        raise ValueError(
+            f"{total} configurations exceed max_configs={max_configs}; "
+            "increase max_configs or shrink the instance/pool"
+        )
+    return normals, max_counts, choices
+
 
 def min_region_exhaustive(
     normals: Iterable[Sequence[int]],
@@ -577,35 +607,11 @@ def min_region_exhaustive(
     Used as an independent check on :class:`GreedyCutAllSolverND` (see
     :func:`assert_greedy_optimal`).
     """
-    import itertools as _it
-    from math import comb
-
-    normals, max_counts = merge_normals_nd(normals, max_counts)
-    N = sum(max_counts)
-    if pool is None:
-        pool = list(range(N + 1))
-    pool_f = [Fraction(int(p)) for p in pool]
-    zero = Fraction(0)
-
-    choices: List[List[Tuple[Fraction, ...]]] = []
-    total = 1
-    for idx, a in enumerate(max_counts):
-        if a > len(pool_f):
-            raise ValueError(f"pool too small for multiplicity {a}")
-        combos = list(_it.combinations(pool_f, a))
-        if idx == 0 and zero in pool_f:
-            # translation gauge: WLOG some hyperplane of the first direction sits at 0
-            combos = [c for c in combos if zero in c]
-        choices.append(combos)
-        total *= len(combos)
-    if total > max_configs:
-        raise ValueError(
-            f"{total} configurations exceed max_configs={max_configs}; "
-            "increase max_configs or shrink the instance/pool"
-        )
+    normals, max_counts, choices = _offset_search_space(
+        normals, max_counts, pool, max_configs)
     best: Optional[int] = None
     best_offsets: Optional[Tuple[Tuple[Fraction, ...], ...]] = None
-    for combo in _it.product(*choices):
+    for combo in itertools.product(*choices):
         offsets = tuple(tuple(c) for c in combo)
         r = region_count_nd(normals, offsets)
         if best is None or r < best:
@@ -623,6 +629,11 @@ def assert_greedy_optimal(
     max_configs: int = 200_000,
 ) -> int:
     """Assert the greedy search matches the exhaustive oracle; return the value."""
+    # Materialise first: both searches below iterate the inputs, so a generator
+    # would be exhausted by the first call and silently arrive empty at the second.
+    normals = [tuple(v) for v in normals]
+    max_counts = [int(c) for c in max_counts]
+
     greedy = minchamber_nd(normals, max_counts)
     exact, _ = min_region_exhaustive(
         normals, max_counts, pool=pool, max_configs=max_configs
@@ -630,106 +641,10 @@ def assert_greedy_optimal(
     if greedy != exact:
         verdict = "greedy MISSED the minimum" if greedy > exact else "pool too small"
         raise AssertionError(
-            f"greedy={greedy} != exhaustive={exact} for normals={list(normals)}, "
-            f"max_counts={list(max_counts)} ({verdict})"
+            f"greedy={greedy} != exhaustive={exact} for normals={normals}, "
+            f"max_counts={max_counts} ({verdict})"
         )
     return greedy
-
-
-# --------------------------------------------------------------------------- #
-# Affine constructive closure / s_k (no cone, no infinity)
-# --------------------------------------------------------------------------- #
-#
-# This is the *affine* L_k constructive closure of an arrangement B in R^ell
-# (the convention of ``doc/conjectures.tex`` and the 2D ``minimal_region.py``),
-# as opposed to the *central* L_k closure of the cone c(B) computed by
-# ``arrangement.HyperplaneArrangement.s_invariant`` (which also sees H_0 and the
-# flats at infinity).  The two can differ; ``doc/minimumregion_conjecture.tex``'s
-# s(A) is taken here in the affine sense (s_k with k = 2).
-
-def affine_hyperplanes(
-    normals: Sequence[NormalND],
-    offsets_by_dir: Sequence[Iterable[Fraction]],
-) -> List[Tuple[int, Fraction]]:
-    """Flatten ``(normals, offsets_by_dir)`` into a list of ``(dir_index, offset)``."""
-    return [(i, _to_fraction(c)) for i, offs in enumerate(offsets_by_dir) for c in offs]
-
-
-def _entry_contains_flat(normals, entries, t, F: Flat) -> bool:
-    r"""
-    Internal helper method `_entry_contains_flat`.
-    """
-    i, c = entries[t]
-    alpha = normals[i]
-    if _dot(alpha, F.witness) != c:
-        return False
-    return all(_dot(alpha, d) == 0 for d in F.hull)
-
-
-def constructive_closure_affine(
-    normals: Sequence[NormalND],
-    offsets_by_dir: Sequence[Iterable[Fraction]],
-    seed: Iterable[int],
-    k: int = 2,
-) -> frozenset:
-    r"""``L_k`` constructive closure of ``seed`` for the affine arrangement.
-
-    ``seed`` and the result are sets of indices into
-    :func:`affine_hyperplanes`.  The closure adds, for every rank-``k`` flat
-    ``X`` of the current set and every hyperplane ``H`` of the arrangement with
-    ``X \subset H``, the hyperplane ``H`` -- repeated to a fixed point.
-    """
-    ell = len(normals[0])
-    entries = affine_hyperplanes(normals, offsets_by_dir)
-    p = len(entries)
-    current = set(seed)
-    if k <= 0:
-        return frozenset(current)
-    changed = True
-    while changed:
-        changed = False
-        cur = sorted(current)
-        if len(cur) < k:
-            break
-        for combo in itertools.combinations(cur, k):
-            rows = [[*(_to_fraction(a) for a in normals[entries[t][0]]), entries[t][1]]
-                    for t in combo]
-            F = _make_flat(rows, ell)
-            if F is None or F.rank != k:
-                continue
-            for t in range(p):
-                if t not in current and _entry_contains_flat(normals, entries, t, F):
-                    current.add(t)
-                    changed = True
-    return frozenset(current)
-
-
-def s_invariant_affine(
-    normals: Sequence[NormalND],
-    offsets_by_dir: Sequence[Iterable[Fraction]],
-    k: int = 2,
-) -> int:
-    r"""Affine ``s_k``: the minimum number of hyperplanes whose ``L_k`` affine
-    constructive closure is the whole arrangement.
-
-    This is the affine analogue of
-    :meth:`arrangement.HyperplaneArrangement.s_invariant`; for the
-    ``minimumregion_conjecture.tex`` experiment use ``k = 2``.
-    """
-    entries = affine_hyperplanes(normals, offsets_by_dir)
-    p = len(entries)
-    if p == 0:
-        return 0
-    full = frozenset(range(p))
-    # a seed of size < k carries no rank-k flat, so it cannot grow
-    min_size = k if (k > 1 and p >= k) else p
-    if min_size < 1:
-        min_size = 1
-    for size in range(min_size, p + 1):
-        for seed in itertools.combinations(range(p), size):
-            if constructive_closure_affine(normals, offsets_by_dir, seed, k) == full:
-                return size
-    return p
 
 
 # --------------------------------------------------------------------------- #
@@ -754,28 +669,8 @@ def enumerate_minimal_configs(
     rich enough to realise every minimal combinatorial type (true for the small
     instances where this is feasible).
     """
-    normals, max_counts = merge_normals_nd(normals, max_counts)
-    N = sum(max_counts)
-    if pool is None:
-        pool = list(range(N + 1))
-    pool_f = [Fraction(int(p)) for p in pool]
-    zero = Fraction(0)
-
-    choices: List[List[Tuple[Fraction, ...]]] = []
-    total = 1
-    for idx, a in enumerate(max_counts):
-        if a > len(pool_f):
-            raise ValueError(f"pool too small for multiplicity {a}")
-        combos = list(itertools.combinations(pool_f, a))
-        if idx == 0 and zero in pool_f:
-            combos = [c for c in combos if zero in c]
-        choices.append(combos)
-        total *= len(combos)
-    if total > max_configs:
-        raise ValueError(
-            f"{total} configurations exceed max_configs={max_configs}; "
-            "increase max_configs or shrink the instance/pool"
-        )
+    normals, max_counts, choices = _offset_search_space(
+        normals, max_counts, pool, max_configs)
 
     best: Optional[int] = None
     configs: List[Tuple[Tuple[Fraction, ...], ...]] = []

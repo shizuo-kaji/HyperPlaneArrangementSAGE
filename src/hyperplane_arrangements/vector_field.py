@@ -51,7 +51,14 @@ class VectorField(SageObject):
         return iter(self._u)
 
     def __getattr__(self, name):
-        """Delegate missing attributes to underlying vector."""
+        """Delegate missing attributes to underlying vector.
+
+        Dunder and private names are *not* delegated: ``__getattr__`` is also
+        consulted before ``self._u`` exists (during ``copy``/``deepcopy`` and
+        unpickling), and delegating ``_u`` itself would recurse forever.
+        """
+        if name.startswith('_'):
+            raise AttributeError(name)
         return getattr(self._u, name)
 
     def __add__(self, other):
@@ -219,8 +226,8 @@ class VectorFieldModule(SageObject):
         n_vars = len(self.gens[0].v.base_ring().gens())
         n_comp = len(self.gens[0])
         maxdeg = self.degrees()[-1]
-        if maxdeg < 1:
-            return VectorFieldModule([self.gens[0]])
+        if maxdeg < 0:  # every generator is the zero field
+            return VectorFieldModule([])
         Sk_list = []
         for k in range(maxdeg + 1):
             Sk_list.extend(sk_expo(k, n_vars))
@@ -251,7 +258,14 @@ class VectorFieldModule(SageObject):
         return MatrixArgs(QQ, len(Sk_dic)*nn, len(self.gens), entries=L).matrix()
 
     def graded_component(self, deg):
-        """Compute the graded component of target degree."""
+        """Compute the graded component of target degree.
+
+        Each generator ``u`` of degree ``d <= deg`` is multiplied by every
+        monomial of degree ``deg - d``; the span of the results is then reduced
+        to a basis.  Note that the degree must be read off each generator
+        individually -- :meth:`degrees` returns the *sorted* degree sequence,
+        which need not line up with the order of :attr:`gens`.
+        """
         if not self.gens:
             return VectorFieldModule([])
 
@@ -259,7 +273,8 @@ class VectorFieldModule(SageObject):
         v = S.gens()
 
         result = []
-        for d, u in zip(self.degrees(), self.gens):
+        for u in self.gens:
+            d = u.degree()
             if d <= deg:
                 monoms = [exponent_to_polynomial(L, v) for L in sk_expo(deg - d, len(v))]
                 result.extend(m * u for m in monoms)
@@ -304,11 +319,25 @@ class VectorFieldModule(SageObject):
         return VectorFieldModule([sorted_gens[i] for i in MG_index])
 
     def image_lambda(self, n):
-        """Compute the image of lambda_i (multiplication by x[i])."""
+        r"""Matrix of the multiplication maps ``lambda_j: u \mapsto x_j u``.
+
+        The generators must all be homogeneous of the same degree ``k``: the
+        target is indexed by the monomials of degree exactly ``k + 1``, so that
+        the result lines up with ``flatten_coefficients(sk_expo(k + 1, n))``.
+        This is the contract :meth:`~arrangement.HyperplaneArrangement.compute_basis_linear`
+        relies on when it augments the two matrices.
+        """
         if not self.gens:
             return matrix(QQ, 0, 0)
 
-        k = max(g.degree() for g in self.gens)
+        degs = {g.degree() for g in self.gens}
+        if len(degs) > 1:
+            raise ValueError(
+                'image_lambda requires generators of a single degree, got '
+                f'degrees {sorted(degs)}; split the module with '
+                'generators_by_degree() first'
+            )
+        k = degs.pop()
         Sk1_list = sk_expo(k + 1, n)
         Sk1_dic = {e: i for i, e in enumerate(Sk1_list)}
         eye = np.eye(n, dtype=int)
@@ -326,8 +355,13 @@ class VectorFieldModule(SageObject):
         return MatrixArgs(QQ, len(Sk1_dic)*n, len(self.gens)*n, entries=L).matrix()
 
     def _differential_free(self, op, n_comp):
-        r"""
-        Internal helper method `_differential_free`.
+        r"""Return the submodule on which the differential operator ``op`` vanishes.
+
+        ``op`` maps a generator to either a scalar (``n_comp == 1``, e.g.
+        divergence or curl in the plane) or to an ``n_comp``-component vector
+        field (e.g. the Laplacian).  Its images are flattened into a coefficient
+        matrix whose right kernel gives the coefficient vectors of the
+        annihilated combinations of the generators.
         """
         if not self.gens:
             return VectorFieldModule([])
@@ -340,6 +374,10 @@ class VectorFieldModule(SageObject):
             maxdeg = max(c.degree() if hasattr(c, 'degree') else 0 for c in C)
         else:
             maxdeg = max(c.degree() for c in C)
+
+        if maxdeg < 0:
+            # ``op`` annihilates every generator, so the whole module qualifies.
+            return VectorFieldModule(list(self.gens))
 
         Sk_list = []
         for k in range(maxdeg + 1):
@@ -367,22 +405,34 @@ class VectorFieldModule(SageObject):
 
     def divergence_free(self):
         r"""
-        Return divergence-free vector fields from a basis.
+        Return the submodule of divergence-free vector fields.
         """
         return self._differential_free(lambda u: u.divergence(), 1)
 
     def rotation_free(self):
         r"""
-        Return rotation-free vector fields from a basis.
+        Return the submodule of curl-free (irrotational) vector fields.
+
+        Alias of the mathematical operator :meth:`VectorField.curl`; the name is
+        kept for backward compatibility with the notebooks.
         """
         return self._differential_free(lambda u: u.curl(), 1)
 
+    #: ``curl_free`` reads better next to :meth:`VectorField.curl`.
+    curl_free = rotation_free
+
     def harmonic(self):
         r"""
-        Return harmonic vector fields from a basis.
+        Return the submodule of componentwise harmonic vector fields.
+
+        The Laplacian is a vector, so the constraint has as many rows as the
+        generators have components -- ``ell`` for an affine basis, ``ell + 1``
+        for the homogeneous generators of ``D(A)``.  Reading that off the
+        generators themselves keeps the method correct in both settings.
         """
-        n = len(self.gens[0].S.gens())
-        return self._differential_free(lambda u: u.laplacian(), n - 1)
+        if not self.gens:
+            return VectorFieldModule([])
+        return self._differential_free(lambda u: u.laplacian(), len(self.gens[0]))
 
     def dehomogenize(self):
         """

@@ -1,38 +1,32 @@
-"""Setup script for the Hyperplane Arrangements Sage package."""
+"""Build hook for the Hyperplane Arrangements Sage package.
+
+All static metadata lives in ``pyproject.toml``; this file exists only to
+compile the optional C++ minimal-region solver during the build.  Failure to
+compile is not fatal -- ``CppGreedyCutAllSolver`` reports a clear error at call
+time, and the pure-Python ``GreedyCutAllSolver`` always works.
+"""
 import subprocess
 from pathlib import Path
 
-from setuptools import setup, find_packages
+from setuptools import setup
 from setuptools.command.build_py import build_py
 
 ROOT = Path(__file__).parent
+CPP_DIR = ROOT / "src" / "hyperplane_arrangements" / "cpp" / "minimal_region"
+
 
 class CustomBuildPy(build_py):
     def run(self):
-        # Try building the C++ solver optionally
-        cpp_dir = ROOT / "src" / "hyperplane_arrangements" / "cpp" / "minimal_region"
-        if (cpp_dir / "Makefile").exists():
+        if (CPP_DIR / "Makefile").exists():
             try:
-                print("Attempting to compile optional C++ solver...")
-                subprocess.run(["make", "-C", str(cpp_dir)], check=True)
-                print("Successfully compiled C++ solver.")
-            except Exception as e:
-                print(f"Warning: Failed to compile optional C++ solver: {e}")
-        
-        # Run normal build
+                print("Attempting to compile the optional C++ solver...")
+                subprocess.run(["make", "-C", str(CPP_DIR)], check=True)
+                print("Successfully compiled the C++ solver.")
+            except (OSError, subprocess.CalledProcessError) as exc:
+                print(f"Warning: failed to compile the optional C++ solver: {exc}")
+                print("The pure-Python GreedyCutAllSolver remains available.")
+
         super().run()
 
-setup(
-    name="hyperplane-arrangements",
-    version="0.1.0",
-    description="Logarithmic vector fields for convex hyperplane arrangements",
-    author="Maple Hyperplane Team",
-    packages=find_packages("src"),
-    package_dir={"": "src"},
-    package_data={"hyperplane_arrangements": ["cpp/minimal_region/solver", "cpp/minimal_region/Makefile", "cpp/minimal_region/*.cpp"]},
-    include_package_data=True,
-    python_requires=">=3.11",
-    cmdclass={"build_py": CustomBuildPy},
-    long_description=(ROOT / "README.md").read_text(encoding="utf-8"),
-    long_description_content_type="text/markdown",
-)
+
+setup(cmdclass={"build_py": CustomBuildPy})

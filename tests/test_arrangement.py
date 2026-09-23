@@ -144,26 +144,18 @@ def test_dimension_formula():
     assert A.vf_dimension(3) == 8
 
 def test_ntf2_dimension_4_arrangements():
-    from hyperplane_arrangements.utils import coordinate_vectors
+    """The deletions singled out in ``Examples_NTF-2.ipynb``.
 
-    mat1 = [[ 1,  0,  0,  0],
-            [ 0,  1,  0,  0],
-            [ 0,  0,  1,  0],
-            [-1,  1,  0,  0],
-            [-1,  0,  1,  0],
-            [ 0, -1,  1,  0],
-            [ 0,  0,  0,  1],
-            [ 0,  1, -1,  1],
-            [-1,  1, -1,  1],
-            [ 0,  0, -1,  1]]
-    A1 = HyperplaneArrangement(matrix(QQ, mat1))
+    The three arrangements themselves are defined once in ``library``; only the
+    deletion behaviour is asserted here.
+    """
+    from hyperplane_arrangements import library
+
+    A1 = library.ntf_dim4()
     assert A1.num_planes == 10
     assert A1.degrees() == [1, 3, 3, 3]
 
-    mat2 = [[1,0,0,0],[1,1,0,0],[1,0,1,0],[1,0,0,1],
-            [1,-1,0,0],[1,0,-1,0],[1,0,0,-1],
-            [0,1,-1,0],[0,0,1,-1],[0,1,0,1]]
-    A2 = HyperplaneArrangement(matrix(QQ, mat2))
+    A2 = library.ntf_dim4_variant()
     assert A2.num_planes == 10
     assert A2.degrees() == [1, 3, 3, 3]
 
@@ -171,10 +163,7 @@ def test_ntf2_dimension_4_arrangements():
     assert B2.num_planes == 8
     assert B2.degrees() == [1, 3, 3, 3, 3, 3, 3]
 
-    mat3 = coordinate_vectors(4) + [[1 ,-1,0, 0],[1,0 ,-1, 0],[1,0,0,-1],
-                           [0 ,1, -1,0],[0,1 ,0, -1],[0,0,1,-1],
-                           [0,1 ,-1, 1],[1,-1,1,-1]]
-    A3 = HyperplaneArrangement(matrix(QQ, mat3))
+    A3 = library.braid_extended_dim4()
     assert A3.num_planes == 12
     assert A3.degrees() == [1, 3, 4, 4]
 
@@ -507,14 +496,28 @@ def test_free_resolution_pd_dim5():
     assert res._length == 4  # pd = 4
 
 
-# --- Notebook cell 70: Ziegler pair (same lattice, same degree seq) ---
+# --- flats: the one routine behind the lattice and the constructive closure ---
 
-def test_ziegler_pair_same_degs():
-    M = [[0,1,0],[2,2,1],[3,1,1],[8,-1,4],[9,3,-1]]
-    A = HyperplaneArrangement(matrix(QQ, M+[[9,-2,3],[11,2,1],[5,5,-2]]))
-    B = HyperplaneArrangement(matrix(QQ, M+[[21,-4,7],[19,4,1],[10,10,-5]]))
-    assert A.degrees() == [1, 5, 5, 5, 5]
-    assert B.degrees() == [1, 5, 5, 5, 5]
+def test_flat_closure_rank_and_carriers():
+    # x = 1, y = 1, x - y = 0, x + y = 2 all pass through (1, 1); x = 0 does not
+    A = HyperplaneArrangement(matrix(QQ, [[1, 0, -1], [0, 1, -1], [1, -1, 0], [1, 1, -2], [1, 0, 0]]))
+    assert A.flat_closure(()) == (0, ())
+    assert A.flat_closure((0, 1)) == (2, (0, 1, 2, 3))
+    assert A.flat_closure((0, 1, 2)) == (2, (0, 1, 2, 3))      # dependent rows, same flat
+    assert A.flat_closure((0, 4)) == (2, (0, 4))
+    # the closure helper only accepts independent rows
+    assert A._hyperplanes_containing_independent_flat((0, 1)) == (0, 1, 2, 3)
+    assert A._hyperplanes_containing_independent_flat((0, 1, 2)) == ()
+
+
+# --- Notebook: Ziegler pair (same lattice, different degree seq) ---
+
+def test_ziegler_pair_degrees():
+    from hyperplane_arrangements import library
+
+    A, B = library.ziegler_pair()
+    assert A.degrees() == [1, 6, 6, 6, 6, 6, 6]
+    assert B.degrees() == [1, 5, 6, 6, 6]
 
 
 # --- basis_da and alternative algorithms agree ---
@@ -558,3 +561,221 @@ def test_multi_arrangement_all_counts_one_dim4():
     expected_degrees = A.degrees()
     multi_gens = A_multi.compute_multi_minimal_generators()
     assert multi_gens.degrees() == expected_degrees
+
+
+# --- Sign conventions of the scaled maximal minors ---
+
+def test_delta_I_agrees_with_saito_coefficients_in_the_spog_case():
+    """``delta_I`` and the ``p = ell + 1`` cofactor list share one convention.
+
+    ``sigma(I) = sum_k (i_k - k) + ell``; the trailing ``+ ell`` used to be
+    missing from ``delta_I``, flipping every sign in odd dimension.
+    """
+    A = HyperplaneArrangement(matrix(QQ, [[1,0,0],[0,1,0],[0,0,1],[1,1,1]]))
+    generators = A.minimal_generators()
+    assert len(generators) == A.n + 1
+
+    deltas = A.delta_I()
+    coefficients = A.saito_coefficients()
+    for i in range(len(generators)):
+        complement = tuple(j for j in range(len(generators)) if j != i)
+        assert deltas[complement][1] == coefficients[i]
+
+
+def test_delta_I_reproduces_the_defining_polynomial():
+    """``Delta_I = g_I * Q`` must hold for every subset."""
+    A = HyperplaneArrangement(matrix(QQ, [[1,0,0],[0,1,0],[0,0,1],[1,1,1]]))
+    for det_val, g in A.delta_I().values():
+        assert det_val == g * A.Q
+
+
+def test_scaled_minor_matrix_annihilates_the_derivation_matrix():
+    """The cofactor identity ``tilde g * M == 0`` is sign-convention critical."""
+    A = HyperplaneArrangement(matrix(QQ, [[1,0,0],[0,1,0],[0,0,1],[1,1,1],[1,2,3]]))
+    generators = list(A.minimal_generators())
+    assert len(generators) == A.n + 2
+    M = matrix([g.v for g in generators])
+    assert A.scaled_minor_matrix(generators) * M == 0
+
+
+# --- search_free_addition reports failure honestly ---
+
+def test_search_free_addition_returns_none_when_nothing_is_found():
+    A = HyperplaneArrangement(matrix(QQ, [[1,0,0],[0,1,0],[0,0,1]]))
+    assert A.search_free_addition(a_range=range(0, 1), b_range=range(0, 1),
+                                  verbose=False) is None
+
+
+def test_search_free_addition_returns_a_free_addition_when_one_exists():
+    A = HyperplaneArrangement(matrix(QQ, [[1,0,0],[0,1,0],[0,0,1],[1,1,1]]))
+    plane = A.search_free_addition(a_range=range(-2, 3), b_range=range(-2, 3),
+                                   verbose=False)
+    assert plane is not None
+    assert A.addition(plane).is_free
+
+
+# --- Deletion survey: the consolidated replacement for the notebook sweeps ---
+
+def test_freeness_class_and_projective_dimension():
+    from hyperplane_arrangements import library
+
+    free = library.boolean(3)
+    assert free.freeness_class() == 'free'
+    assert free.projective_dimension() == 0
+
+    spog = library.spog_rank3()
+    assert spog.freeness_class() == 'SPOG'
+    assert spog.projective_dimension() == 1
+
+    # plus-one generated but not SPOG, so it must report the pd instead
+    pog = library.pog_not_spog()
+    assert pog.freeness_class() == 'pd=1'
+
+
+def test_deletion_survey_matches_a_hand_written_sweep():
+    """The survey must reproduce exactly what the notebook loops computed."""
+    A = HyperplaneArrangement(matrix(QQ, [[1,0,0],[0,1,0],[0,0,1],[1,1,1],[1,1,2]]))
+    records = A.deletion_survey()
+    assert [r['index'] for r in records] == list(range(A.num_planes))
+
+    for record in records:
+        i = record['index']
+        deletion = A.deletion([i])
+        assert record['deletion_degrees'] == deletion.degrees()
+        assert record['restriction_degrees'] == A.restriction(i).degrees()
+        # pairs are expanded only when the single deletion is not free
+        if deletion.is_free:
+            assert record['pairs'] == []
+        else:
+            assert [e['indices'] for e in record['pairs']] == \
+                [(i, j) for j in range(i + 1, A.num_planes)]
+            for entry in record['pairs']:
+                assert entry['degrees'] == A.deletion(list(entry['indices'])).degrees()
+
+
+def test_deletion_survey_pairs_and_skip_free_flags():
+    A = HyperplaneArrangement(matrix(QQ, [[1,0,0],[0,1,0],[0,0,1],[1,1,1],[1,1,2]]))
+    assert all(r['pairs'] == [] for r in A.deletion_survey(pairs=False))
+    # with skip_free off, even a free single deletion gets its pairs expanded
+    records = A.deletion_survey([0], skip_free=False)
+    assert records[0]['deletion_is_free']
+    assert len(records[0]['pairs']) == A.num_planes - 1
+
+
+def test_deletion_survey_extended_fields():
+    A = HyperplaneArrangement(matrix(QQ, [[1,0,0],[0,1,0],[0,0,1],[1,1,1],[1,1,2]]))
+    records = A.deletion_survey([2], extended=True)
+    entry = records[0]['pairs'][0]
+    i, j = entry['indices']
+    assert entry['localisation_degrees'] == A.localisation([i, j]).degrees()
+    assert entry['restriction_ij_degrees'] == A.deletion([i]).restriction(j - 1).degrees()
+    assert entry['restriction_ji_degrees'] == A.deletion([j]).restriction(i).degrees()
+
+
+def test_list_ntf2_still_returns_its_legacy_dict():
+    A = HyperplaneArrangement(matrix(QQ, [[1,0,0],[0,1,0],[0,0,1],[1,1,1],[1,1,2]]))
+    out = A.list_ntf2(2)
+    assert set(out) == {(2, 3), (2, 4)}
+    assert out[(2, 3)] == A.deletion([2, 3]).degrees()
+
+
+def test_format_deletion_survey_is_text():
+    A = HyperplaneArrangement(matrix(QQ, [[1,0,0],[0,1,0],[0,0,1],[1,1,1]]))
+    text = A.format_deletion_survey(A.deletion_survey())
+    assert 'Looking at 0-th plane' in text
+    assert isinstance(text, str)
+
+
+# --- Shared notebook setup ---
+
+def test_notebook_helpers():
+    from hyperplane_arrangements import notebook
+
+    root = notebook.repo_root()
+    assert (root / "src" / "hyperplane_arrangements").is_dir()
+
+    tqdm = notebook.get_tqdm()
+    assert list(tqdm([1, 2, 3])) == [1, 2, 3]
+
+    show = notebook.latex_show()
+    assert callable(show)
+    show(matrix(QQ, [[1, 2], [3, 4]]))     # must not raise
+
+
+# --- scaled-minor-ideal machinery -------------------------------------------
+
+def test_product_arrangement_is_block_diagonal():
+    A = HyperplaneArrangement(matrix(QQ, [[1, 0], [0, 1], [1, 1]]))
+    B = HyperplaneArrangement(matrix(QQ, [[1, 0, 0], [0, 1, 0], [0, 0, 1]]))
+    P = A.product(B)
+    assert P.n == 5
+    assert P.num_planes == 6
+    # D(A x B) = D(A) (+) D(B), so the product of free arrangements is free
+    assert bool(P.is_free)
+    assert sorted(P.degrees()) == [1, 1, 1, 1, 2]
+
+
+def test_localisation_at_prime_selects_the_right_subarrangement():
+    mat = matrix(QQ, [[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0]])
+    A = HyperplaneArrangement(mat)
+    x = A.v
+    P = A.S.ideal([x[0], x[1]])
+    loc = A.localisation_at_prime(P)
+    # x0, x1 and x0 + x1 lie in P; x2 does not
+    assert loc.num_planes == 3
+    assert A.local_projective_dimension(P) == loc.projective_dimension()
+
+
+def test_syzygy_matrix_annihilates_the_generator_matrix():
+    from hyperplane_arrangements import library
+    A = library.spog_rank3()
+    G = list(A.minimal_generators())
+    N = A.syzygy_matrix(G)
+    M = matrix([g.v for g in G])
+    assert N.nrows() == len(G) - A.n
+    assert (N * M).is_zero()
+
+
+def test_normalised_hilbert_burch_holds_in_projective_dimension_one():
+    from hyperplane_arrangements import library
+    A = library.spog_rank3()
+    assert A.projective_dimension() == 1
+    report = A.check_normalised_hilbert_burch(verbose=False)
+    assert report['syzygy_is_free']
+    assert report['minors_match']       # det M_K = c Q eps(K) n_{[p]\K}
+    assert report['ideals_match']       # I_A(G) = I_s(N)
+    assert report['degree_ok']
+    assert report['e'] == sum(A.degrees()) - A.num_planes
+    # in pd <= 1 the scaled minor ideal is the Fitting ideal Fitt_ell(D(A))
+    assert A.fitting_ideal(A.n) == A.scaled_minor_ideal()
+
+
+def test_scaled_minor_and_fitting_ideal_share_a_radical():
+    from hyperplane_arrangements import library
+    A = library.boolean_plus_diagonal(4)          # generic, pd = 2
+    assert A.projective_dimension() == 2
+    I = A.scaled_minor_ideal()
+    F = A.fitting_ideal(A.n)
+    assert F <= I and F != I
+    assert I.radical() == F.radical()
+
+
+def test_nonfree_locus_is_empty_for_a_free_arrangement():
+    A = HyperplaneArrangement(matrix(QQ, [[1, 0, 0], [0, 1, 0], [0, 0, 1]]))
+    assert A.nonfree_locus() == []
+    report = A.local_height_pd_report(verbose=False)
+    assert not report['is_proper']
+    assert report['components'] == []
+    assert report['global_bound_holds'] and report['local_bound_holds']
+
+
+def test_euler_restriction_lands_in_the_restricted_derivation_module():
+    from hyperplane_arrangements import library
+    A = library.ntf_dim4()
+    AH, restricted = A.euler_restriction(1)
+    assert AH.n == A.n - 1
+    assert len(restricted) == len(A.minimal_generators())
+    assert all(AH.is_in_DA(r.v) for r in restricted)
+    # A is free but the restriction is not; it is strictly plus-one generated
+    assert bool(A.is_free) and not AH.is_free
+    assert AH.is_spog()

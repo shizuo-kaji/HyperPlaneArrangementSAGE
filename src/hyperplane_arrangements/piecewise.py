@@ -1,0 +1,779 @@
+r"""Continuous piecewise polynomial tangential fields on non-convex domains.
+
+A convex polyhedron is the natural domain for the divisibility conditions of
+:mod:`~hyperplane_arrangements.polyhedral_domain`, but most real containers are
+not convex.  This module implements the extension of the paper: decompose the
+domain `\mathcal Q` into convex cells `\Delta = \{\mathcal P_1, \ldots,
+\mathcal P_C\}` meeting face to face, impose tangency **only at the exterior
+facets** of each cell, and then glue by matching polynomial traces on the shared
+faces.
+
+Concretely, for each cell put
+
+.. math::
+
+    V_{c,k} = \{\xi \in R_{\le k}^d : h_i \mid \xi[h_i] \text{ for } i \in \mathrm{ext}(c)\},
+
+which is the tangential model of the convex domain cut out by the *exterior*
+facets alone -- a cell with no exterior facet simply gets all of `R_{\le k}^d`.
+The continuity conditions are collected by
+
+.. math::
+
+    \Gamma_k : \bigoplus_c V_{c,k} \longrightarrow
+    \bigoplus_{c < c'} \bigl[(R/I(F_{cc'}))_{\le k}\bigr]^d,
+    \qquad (\xi_c)_c \longmapsto (\xi_c - \xi_{c'} \bmod I(F_{cc'})),
+
+where `F_{cc'} = \mathcal P_c \cap \mathcal P_{c'}` and `I(F)` is the ideal of
+its affine hull.  The space of continuous piecewise fields of degree at most `k`
+on `\mathcal Q`, tangent to the exterior boundary, is `W_k(\Delta) = \ker
+\Gamma_k`.
+
+Interior facets are **matching interfaces, not walls**: no tangency is imposed
+there, so the flow passes between cells.  Every common face is used, of any
+dimension, which is why no connectivity hypothesis on the decomposition is
+needed -- a pair of cells meeting only in a vertex still has its one matching
+condition imposed.
+"""
+
+from __future__ import annotations
+
+import itertools
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+from sage.matrix.constructor import matrix, zero_matrix
+from sage.modules.free_module_element import vector
+from sage.rings.polynomial.polynomial_ring_constructor import PolynomialRing
+from sage.rings.rational_field import QQ
+
+from .polyhedral_domain import (
+    ConvexPolyhedralDomain,
+    FitReport,
+    _as_data,
+    _sample_facet,
+    _to_field,
+    coefficient_table,
+    evaluate_terms,
+)
+from .field_tools import monomial_exponents as _monomial_exponents
+from .vector_field import VectorField, VectorFieldModule
+
+__all__ = [
+    'PolyhedralComplex',
+    'PiecewiseField',
+    'l_shape',
+    'square_annulus',
+    'plus_shape',
+]
+
+
+# ----------------------------------------------------------------------------
+@dataclass
+class _Cell:
+    """One convex cell, split into its exterior and interior facets."""
+
+    index: int
+    polyhedron: object                     # a Sage Polyhedron
+    facets: object                         # all facet rows, m x (d+1)
+    exterior: Tuple[int, ...]
+    domain: ConvexPolyhedralDomain         # the exterior facets only
+
+    def vertices(self) -> List[Tuple[float, ...]]:
+        return [tuple(float(c) for c in v) for v in self.polyhedron.vertices_list()]
+
+
+class PiecewiseField:
+    """A continuous piecewise polynomial field: one local field per cell.
+
+    Evaluation picks any cell containing the point; the traces match, so the
+    answer does not depend on which one.
+    """
+
+    def __init__(self, complex_: 'PolyhedralComplex', fields: Sequence[VectorField]):
+        self.complex = complex_
+        self.fields = list(fields)
+
+    def __len__(self) -> int:
+        return len(self.fields)
+
+    def __getitem__(self, item):
+        return self.fields[item]
+
+    def __iter__(self):
+        return iter(self.fields)
+
+    def evaluate(self, points) -> np.ndarray:
+        """Evaluate at one point or at many, cell by cell.
+
+        Points outside the domain come back as ``nan``, which is what a masked
+        contour or streamline plot wants.
+        """
+        return self._batch(points, lambda local, d: [c for c in list(local)[:d]])
+
+    def _batch(self, points, select) -> np.ndarray:
+        d = self.complex.d
+        pts = np.atleast_2d(np.asarray(points, dtype=float))
+        owner = self.complex.cells_containing(pts)
+        polynomials = [select(local, d) for local in self.fields]
+        width = len(polynomials[0]) if polynomials else 0
+        out = np.full((pts.shape[0], width), np.nan, dtype=float)
+        for c in range(len(self.fields)):
+            mask = owner == c
+            if not mask.any():
+                continue
+            block = pts[mask]
+            for q in range(width):
+                out[mask, q] = evaluate_terms(coefficient_table(polynomials[c][q], d), block)
+        return out
+
+    def interface_mismatch(self, samples_per_face: int = 40, seed=None,
+                           order: int = 0) -> float:
+        """The largest sampled jump of the field across a shared face.
+
+        ``order=0`` is the jump in the values, which is round-off for any
+        element of `W_k(\\Delta)`.  ``order=r`` is the largest jump among the
+        partial derivatives of order exactly `r`, so the profile over
+        `r = 0, 1, 2, ...` reads off how smooth the field actually is: a field
+        glued with ``smoothness=s`` has round-off up to `r = s` and a jump at
+        `r = s + 1`.
+        """
+        return self.complex.interface_mismatch(self, samples_per_face, seed=seed, order=order)
+
+    def smoothness_profile(self, max_order: int = 3, samples_per_face: int = 25,
+                           seed=None) -> List[float]:
+        """``[interface_mismatch(order=r) for r in range(max_order + 1)]``."""
+        return [self.interface_mismatch(samples_per_face, seed=seed, order=r)
+                for r in range(int(max_order) + 1)]
+
+    def vorticity(self, points) -> np.ndarray:
+        """Scalar vorticity ``d(xi_2)/dx - d(xi_1)/dy`` at one point or many.
+
+        Planar only.  The curl is formed once per cell and then substituted, and
+        it is *discontinuous* across the interfaces of a merely continuous field
+        -- which is exactly what makes it the quantity to plot when comparing
+        gluing orders.
+        """
+        if self.complex.d != 2:
+            raise NotImplementedError('scalar vorticity is planar only')
+        spatial = self.complex.cells[0].domain.x
+        return self._batch(points,
+                           lambda local, _d: [local[1].derivative(spatial[0])
+                                              - local[0].derivative(spatial[1])])[:, 0]
+
+    def divergence(self, points) -> np.ndarray:
+        """``div xi`` at one point or many; discontinuous across the interfaces
+        of a merely continuous field, exactly like :meth:`vorticity`."""
+        spatial = self.complex.cells[0].domain.x
+        d = self.complex.d
+        return self._batch(points,
+                           lambda local, _d: [sum(local[q].derivative(spatial[q])
+                                                  for q in range(d))])[:, 0]
+
+    def boundary_leakage(self, samples_per_facet: int = 120, seed=None) -> np.ndarray:
+        """Sampled `|\\xi \\cdot n|` on the exterior boundary of the domain."""
+        return self.complex.boundary_leakage(self, samples_per_facet, seed=seed)
+
+    def _repr_(self) -> str:
+        return repr(self)
+
+    def __repr__(self) -> str:
+        degrees = [int(f.degree()) if any(c != 0 for c in f) else -1 for f in self.fields]
+        return f'Piecewise field on {len(self.fields)} cells, local degrees {degrees}'
+
+
+# ----------------------------------------------------------------------------
+class PolyhedralComplex:
+    r"""A face-to-face decomposition of a polyhedral domain into convex cells.
+
+    INPUT:
+
+    - ``cells`` -- an iterable of cells, each given either as a list of vertices
+      or as a Sage ``Polyhedron``.
+    - ``base_field`` -- default ``QQ``; exact arithmetic keeps the rank of
+      `\Gamma_k`, and hence the reported dimension, exact.
+
+    A facet of a cell counts as **interior** when some other cell meets it in a
+    face of dimension `d-1`; every other facet is exterior and carries the
+    tangency condition.  This is read off the decomposition, so the caller does
+    not have to label the facets by hand.
+
+    EXAMPLES:
+
+    The L-shaped domain of the paper, at degree 3::
+
+        sage: from hyperplane_arrangements.piecewise import l_shape
+        sage: X = l_shape()
+        sage: X.local_dimensions(3)
+        [12, 9, 9]
+        sage: X.gluing_matrix(3).rank()
+        12
+        sage: X.dimension(3)
+        18
+    """
+
+    def __init__(self, cells, *, base_field=QQ):
+        from sage.geometry.polyhedron.constructor import Polyhedron
+
+        self.K = base_field
+        polyhedra = []
+        for cell in cells:
+            if hasattr(cell, 'Hrepresentation'):
+                polyhedra.append(cell)
+            else:
+                polyhedra.append(Polyhedron(vertices=[[_to_field(c, base_field) for c in v]
+                                                      for v in cell], base_ring=base_field))
+        if not polyhedra:
+            raise ValueError('a decomposition needs at least one cell')
+        dims = {p.ambient_dim() for p in polyhedra}
+        if len(dims) != 1:
+            raise ValueError('all cells must live in the same ambient space')
+        self.d = dims.pop()
+        for p in polyhedra:
+            if p.dim() != self.d:
+                raise ValueError('every cell must be full-dimensional')
+
+        self.cells: List[_Cell] = []
+        facet_rows = [self._facet_rows(p) for p in polyhedra]
+        for c, (poly, rows) in enumerate(zip(polyhedra, facet_rows)):
+            exterior = tuple(i for i in range(rows.nrows())
+                             if not self._is_interior_facet(c, rows.row(i), polyhedra))
+            if exterior:
+                domain = ConvexPolyhedralDomain([list(rows.row(i)) for i in exterior],
+                                                base_field=base_field)
+            else:
+                domain = ConvexPolyhedralDomain.whole_space(self.d, base_field=base_field)
+            domain._vertices = [tuple(v) for v in poly.vertices_list()]
+            self.cells.append(_Cell(c, poly, rows, exterior, domain))
+
+        self._faces = self._shared_faces()
+        self._basis_cache: Dict[Tuple[int, int], List[PiecewiseField]] = {}
+        # Float copies of the facet rows.  ``cell_containing`` is called once per
+        # plotted grid point, and converting Sage rationals inside that loop was
+        # costing more than every polynomial evaluation put together.
+        self._facet_normals = [
+            np.asarray([[float(cell.facets[i, q]) for q in range(self.d)]
+                        for i in range(cell.facets.nrows())], dtype=float)
+            for cell in self.cells]
+        self._facet_offsets = [
+            np.asarray([float(cell.facets[i, self.d])
+                        for i in range(cell.facets.nrows())], dtype=float)
+            for cell in self.cells]
+
+    # -- construction helpers ---------------------------------------------
+    def _facet_rows(self, polyhedron):
+        r"""Facet rows `(\alpha, \ell)` with `\langle\alpha,x\rangle+\ell \le 0` inside.
+
+        Sage writes its inequalities as `b + \langle a, x\rangle \ge 0`, so the
+        sign is flipped to match the convention of
+        :class:`ConvexPolyhedralDomain`.
+        """
+        rows = []
+        for ieq in polyhedron.inequalities_list():
+            offset, normal = ieq[0], ieq[1:]
+            rows.append([-self.K(c) for c in normal] + [-self.K(offset)])
+        return matrix(self.K, len(rows), self.d + 1, rows)
+
+    def _is_interior_facet(self, cell_index, facet_row, polyhedra) -> bool:
+        """Whether another cell meets this facet in a face of dimension ``d-1``."""
+        own = polyhedra[cell_index]
+        for other_index, other in enumerate(polyhedra):
+            if other_index == cell_index:
+                continue
+            shared = own.intersection(other)
+            if shared.is_empty() or shared.dim() != self.d - 1:
+                continue
+            if all(self._on_hyperplane(v, facet_row) for v in shared.vertices_list()):
+                return True
+        return False
+
+    def _on_hyperplane(self, point, facet_row) -> bool:
+        value = sum(facet_row[q] * self.K(point[q]) for q in range(self.d)) + facet_row[self.d]
+        return value == 0
+
+    def _shared_faces(self) -> List[Tuple[int, int, object]]:
+        """Every nonempty `\\mathcal P_c \\cap \\mathcal P_{c'}` with ``c < c'``."""
+        out = []
+        for c, c2 in itertools.combinations(range(len(self.cells)), 2):
+            shared = self.cells[c].polyhedron.intersection(self.cells[c2].polyhedron)
+            if not shared.is_empty():
+                out.append((c, c2, shared))
+        return out
+
+    # -- the local and global model spaces ---------------------------------
+    def local_basis(self, k: int, method: str = 'restriction') -> List[VectorFieldModule]:
+        """A basis of `V_{c,k}` for each cell."""
+        return [cell.domain.tangential_basis(k, method=method) for cell in self.cells]
+
+    def local_dimensions(self, k: int, method: str = 'restriction') -> List[int]:
+        """`\\dim V_{c,k}` for each cell."""
+        return [len(b) for b in self.local_basis(k, method=method)]
+
+    def gluing_matrix(self, k: int, method: str = 'restriction', smoothness: int = 0):
+        r"""The matrix of `\Gamma_k`.
+
+        Columns are the concatenated local bases, in cell order.  The row block
+        of a pair `(c, c')` expresses `\xi_c - \xi_{c'} \equiv 0 \pmod{I(F)}`
+        componentwise, realised by restricting to a parameterisation of the
+        affine hull of `F` and reading off coefficients.  A shared vertex gives
+        one row per component; a shared facet gives `\binom{k+d-1}{d-1}` of them.
+
+        ``smoothness=r`` additionally matches every partial derivative of order
+        at most `r` across each shared face, giving a `C^r` piecewise field
+        rather than a merely continuous one.  Across a shared facet with
+        equation `h = 0` that is exactly divisibility of each component of
+        `\xi_c - \xi_{c'}` by `h^{r+1}` -- the usual matching condition of
+        spline theory.  The default `r = 0` is plain continuity.
+        """
+        if smoothness < 0:
+            raise ValueError('smoothness must be a nonnegative integer')
+        bases = self.local_basis(k, method=method)
+        widths = [len(b) for b in bases]
+        offsets = np.concatenate(([0], np.cumsum(widths))).astype(int)
+        total = int(offsets[-1])
+        if total == 0:
+            return zero_matrix(self.K, 0, 0)
+
+        blocks = []
+        for c, c2, face in self._faces:
+            trace_c = self._trace_coefficients(bases[c], face, k, smoothness)
+            trace_c2 = self._trace_coefficients(bases[c2], face, k, smoothness)
+            n_rows = trace_c.nrows()
+            block = zero_matrix(self.K, n_rows, total)
+            if widths[c]:
+                block.set_block(0, int(offsets[c]), trace_c)
+            if widths[c2]:
+                block.set_block(0, int(offsets[c2]), -trace_c2)
+            blocks.append(block)
+
+        if not blocks:
+            return zero_matrix(self.K, 0, total)
+        out = zero_matrix(self.K, sum(b.nrows() for b in blocks), total)
+        row = 0
+        for block in blocks:
+            out.set_block(row, 0, block)
+            row += block.nrows()
+        return out
+
+    def _trace_coefficients(self, basis: VectorFieldModule, face, k: int,
+                            smoothness: int = 0):
+        r"""Coefficients of the traces of ``basis`` on the affine hull of ``face``.
+
+        The affine hull is parameterised as `x = p_0 + \sum_j t_j w_j`; each
+        component is pulled back to `K[t_1, \ldots, t_r]` and expanded in the
+        monomials of degree at most `k`.  For a shared vertex `r = 0` and the
+        trace is plain evaluation.
+
+        With ``smoothness = s`` the trace of every partial derivative
+        `\partial^\alpha` with `|\alpha| \le s` is stacked as well, so that
+        matching the whole block is `C^s` matching across the face.
+        """
+        origin, directions = self._affine_hull(face)
+        r = len(directions)
+        row_exps = _monomial_exponents(k, r)
+        row_index = {e: i for i, e in enumerate(row_exps)}
+        derivatives = self._derivative_multi_indices(smoothness)
+        block_rows = len(row_exps) * self.d
+        n_rows = block_rows * len(derivatives)
+        gens = basis.gens if isinstance(basis, VectorFieldModule) else list(basis)
+        if not gens:
+            return zero_matrix(self.K, n_rows, 0)
+
+        S = gens[0].S
+        T = PolynomialRing(self.K, 't', max(r, 1))
+        t = T.gens()
+        images = []
+        for q in range(self.d):
+            image = T(origin[q])
+            for j in range(r):
+                image += T(directions[j][q]) * t[j]
+            images.append(image)
+        images.append(T.one())          # the homogenising variable goes to 1
+        phi = S.hom(images, T)
+
+        spatial = S.gens()[:self.d]
+        out = zero_matrix(self.K, n_rows, len(gens))
+        for a, alpha in enumerate(derivatives):
+            for j, g in enumerate(gens):
+                for q in range(self.d):
+                    component = g[q]
+                    for axis, order in enumerate(alpha):
+                        for _ in range(order):
+                            component = component.derivative(spatial[axis])
+                    if component == 0:
+                        continue
+                    pulled = phi(component)
+                    if pulled == 0:
+                        continue
+                    for exps, coeff in pulled.monomial_coefficients().items():
+                        key = tuple(int(e) for e in exps[:r]) if r else ()
+                        out[a * block_rows + row_index[key] * self.d + q, j] = coeff
+        return out
+
+    def _derivative_multi_indices(self, smoothness: int):
+        """Multi-indices of order at most ``smoothness``; the identity comes first."""
+        return _monomial_exponents(int(smoothness), self.d)
+
+    def _affine_hull(self, face):
+        """A base point and a basis of the direction space of ``aff(face)``."""
+        vertices = [vector(self.K, [self.K(c) for c in v]) for v in face.vertices_list()]
+        rays = [vector(self.K, [self.K(c) for c in v]) for v in face.rays_list()]
+        lines = [vector(self.K, [self.K(c) for c in v]) for v in face.lines_list()]
+        if not vertices:
+            raise ValueError('a shared face with no vertex is not supported')
+        origin = vertices[0]
+        spanning = [v - origin for v in vertices[1:]] + rays + lines
+        if not spanning:
+            return origin, []
+        M = matrix(self.K, spanning)
+        basis = [row for row in M.row_space().basis()]
+        return origin, basis
+
+    def basis(self, k: int, method: str = 'restriction',
+              smoothness: int = 0) -> List[PiecewiseField]:
+        r"""A basis of `W_k(\Delta) = \ker \Gamma_k`.
+
+        ``smoothness=r`` asks for `C^r` matching rather than plain continuity;
+        see :meth:`gluing_matrix`.
+        """
+        cached = self._basis_cache.get((k, smoothness))
+        if cached is not None:
+            return cached
+        bases = self.local_basis(k, method=method)
+        widths = [len(b) for b in bases]
+        offsets = np.concatenate(([0], np.cumsum(widths))).astype(int)
+        gluing = self.gluing_matrix(k, method=method, smoothness=smoothness)
+        if gluing.nrows() == 0:
+            kernel_rows = matrix.identity(self.K, int(offsets[-1])).rows()
+        else:
+            kernel_rows = gluing.right_kernel().matrix().rows()
+
+        out = []
+        for row in kernel_rows:
+            fields = []
+            for c, base in enumerate(bases):
+                S = self.cells[c].domain.S
+                comps = [S.zero()] * self.d
+                for j, g in enumerate(base.gens if isinstance(base, VectorFieldModule) else base):
+                    coeff = row[int(offsets[c]) + j]
+                    if coeff:
+                        for q in range(self.d):
+                            comps[q] += coeff * g[q]
+                fields.append(VectorField(vector(S, comps), S))
+            out.append(PiecewiseField(self, fields))
+        self._basis_cache[(k, smoothness)] = out
+        return out
+
+    def dimension(self, k: int, method: str = 'restriction', smoothness: int = 0) -> int:
+        r"""`\dim W_k(\Delta) = \sum_c \dim V_{c,k} - \operatorname{rank}\Gamma_k`."""
+        total = sum(self.local_dimensions(k, method=method))
+        gluing = self.gluing_matrix(k, method=method, smoothness=smoothness)
+        return total - (int(gluing.rank()) if gluing.nrows() else 0)
+
+    # -- geometry ----------------------------------------------------------
+    def cell_containing(self, point) -> Optional[int]:
+        """The index of a cell containing ``point``, or ``None``."""
+        index = self.cells_containing([point])[0]
+        return None if index < 0 else int(index)
+
+    def cells_containing(self, points) -> np.ndarray:
+        """Cell index per point, ``-1`` outside the domain.
+
+        A point on a shared face belongs to both cells; the one with the most
+        slack is chosen, and since the traces match the answer does not depend
+        on that choice.
+        """
+        pts = np.atleast_2d(np.asarray(points, dtype=float))
+        best = np.full(pts.shape[0], -1, dtype=int)
+        best_slack = np.full(pts.shape[0], np.inf, dtype=float)
+        for c in range(len(self.cells)):
+            normals, offsets = self._facet_normals[c], self._facet_offsets[c]
+            if normals.size == 0:
+                slack = np.full(pts.shape[0], -1.0)
+            else:
+                slack = (pts @ normals.T + offsets).max(axis=1)
+            take = (slack <= 1e-9) & (slack < best_slack)
+            best[take] = c
+            best_slack[take] = slack[take]
+        return best
+
+    def contains(self, point) -> bool:
+        return self.cell_containing(point) is not None
+
+    def exterior_facets(self) -> List[Tuple[int, int]]:
+        """``(cell, facet index)`` pairs lying on the boundary of the domain."""
+        return [(c, i) for c, cell in enumerate(self.cells) for i in cell.exterior]
+
+    def interior_faces(self) -> List[Tuple[int, int, object]]:
+        """``(cell, cell, shared face)`` triples, as used to build `\\Gamma_k`."""
+        return list(self._faces)
+
+    # -- fitting -----------------------------------------------------------
+    def fit(self, data, k: int, *, method: str = 'restriction', smoothness: int = 0,
+            exact_ranks: bool = True) -> Tuple[PiecewiseField, FitReport]:
+        r"""Least-squares fit of a continuous piecewise field of degree `\le k`.
+
+        Each observation is evaluated in a cell containing it; the value does
+        not depend on the choice because the traces match.  The returned report
+        carries the same exact rank diagnostics as the convex case.
+        """
+        from scipy.linalg import lstsq
+        from sage.rings.real_double import RDF
+
+        data = _as_data(data)
+        model = self.basis(k, method=method, smoothness=smoothness)
+        dimension = len(model)
+        if dimension == 0:
+            zero = PiecewiseField(self, [VectorField(vector(c.domain.S,
+                                                            [c.domain.S.zero()] * self.d),
+                                                     c.domain.S) for c in self.cells])
+            residual = float(sum(float(v) ** 2 for u in data.velocities for v in u))
+            return zero, FitReport(k, 0, 0, 0 if residual == 0 else 1, residual, None, True)
+
+        assignment = []
+        for point, _ in data:
+            cell = self.cell_containing([float(c) for c in point])
+            if cell is None:
+                raise ValueError(f'observation at {tuple(point)} lies outside the domain')
+            assignment.append(cell)
+
+        exact = False
+        if exact_ranks:
+            try:
+                rows, rhs = [], []
+                for (point, velocity), cell in zip(data, assignment):
+                    local = [self.cells[cell].domain.evaluate_exact(f.fields[cell], point)
+                             for f in model]
+                    for q in range(self.d):
+                        rows.append([v[q] for v in local])
+                        rhs.append(self.K(velocity[q]))
+                design_exact = matrix(self.K, rows)
+                rank = int(design_exact.rank())
+                augmented = int(design_exact.augment(vector(self.K, rhs).column()).rank())
+                exact = True
+            except (TypeError, ValueError, ZeroDivisionError):
+                exact = False
+
+        # The float design matrix is needed for the solve either way, so build it
+        # once and read the numerical ranks off the same array.
+        rows = []
+        for (point, _), cell in zip(data, assignment):
+            local = [self.cells[cell].domain._evaluate_float(f.fields[cell], point)
+                     for f in model]
+            for q in range(self.d):
+                rows.append([float(v[q]) for v in local])
+        design = np.asarray(rows, dtype=float)
+        target = np.asarray([float(velocity[q])
+                             for _, velocity in data for q in range(self.d)], dtype=float)
+        if not exact:
+            design_rdf = matrix(RDF, design.tolist())
+            rank = int(design_rdf.rank())
+            augmented = int(design_rdf.augment(vector(RDF, target.tolist()).column()).rank())
+
+        coeffs, _, _, _ = lstsq(design, target)
+        residual = float(np.sum((design @ coeffs - target) ** 2))
+
+        fields = []
+        for c, cell in enumerate(self.cells):
+            S = cell.domain.S
+            comps = [S.zero()] * self.d
+            for j, piecewise in enumerate(model):
+                if coeffs[j]:
+                    for q in range(self.d):
+                        comps[q] += QQ(float(coeffs[j])) * piecewise.fields[c][q]
+            fields.append(VectorField(vector(S, comps), S))
+        fitted = PiecewiseField(self, fields)
+        return fitted, FitReport(k, dimension, rank, augmented, residual, None, exact)
+
+    # -- diagnostics -------------------------------------------------------
+    def interface_mismatch(self, field: PiecewiseField, samples_per_face: int = 40,
+                           seed=None, order: int = 0) -> float:
+        r"""Largest sampled jump of ``field`` across the interior faces.
+
+        ``order=0`` compares values; ``order=r`` compares every partial
+        derivative of order exactly `r`.  A field glued with ``smoothness=s``
+        has round-off up to `r = s` and a genuine jump at `r = s + 1`, so
+        sweeping `r` measures the smoothness that was actually achieved rather
+        than the smoothness that was asked for.
+        """
+        from .field_tools import _rng
+
+        rng = _rng(seed)
+        samples_per_face = int(samples_per_face)   # Sage Integers are not NumPy sizes
+        order = int(order)
+        alphas = [a for a in _monomial_exponents(order, self.d) if sum(a) == order]
+
+        def _derivatives(cell_index):
+            local = field.fields[cell_index]
+            spatial = self.cells[cell_index].domain.x
+            out = []
+            for alpha in alphas:
+                for q in range(self.d):
+                    component = local[q]
+                    for axis, times in enumerate(alpha):
+                        for _ in range(times):
+                            component = component.derivative(spatial[axis])
+                    out.append(component)
+            return out
+
+        worst = 0.0
+        for c, c2, face in self._faces:
+            vertices = np.asarray([[float(x) for x in v] for v in face.vertices_list()],
+                                  dtype=float)
+            samples = _sample_facet(vertices, samples_per_face, rng, endpoint=True)
+            left_parts, right_parts = _derivatives(c), _derivatives(c2)
+            left_domain, right_domain = self.cells[c].domain, self.cells[c2].domain
+            for point in samples:
+                left_subs = {left_domain.x[q]: float(point[q]) for q in range(self.d)}
+                left_subs[left_domain.x0] = 1
+                right_subs = {right_domain.x[q]: float(point[q]) for q in range(self.d)}
+                right_subs[right_domain.x0] = 1
+                jump = [float(l.subs(left_subs)) - float(r.subs(right_subs))
+                        for l, r in zip(left_parts, right_parts)]
+                worst = max(worst, float(np.linalg.norm(jump)))
+        return worst
+
+    def boundary_leakage(self, field: PiecewiseField, samples_per_facet: int = 120,
+                         seed=None) -> np.ndarray:
+        """Sampled `|\\xi \\cdot n|` over every exterior facet of the domain."""
+        values = []
+        for c, cell in enumerate(self.cells):
+            if not cell.exterior:
+                continue
+            _, _, leak = cell.domain.boundary_leakage(field.fields[c], samples_per_facet,
+                                                      seed=seed)
+            values.append(leak)
+        return np.concatenate(values) if values else np.zeros(0)
+
+    def exterior_outline(self) -> List[np.ndarray]:
+        """Exterior facet segments, for drawing the domain (``d = 2`` only)."""
+        if self.d != 2:
+            raise NotImplementedError('outlines are planar only')
+        segments = []
+        for c, i in self.exterior_facets():
+            cell = self.cells[c]
+            row = cell.facets.row(i)
+            on = [v for v in cell.polyhedron.vertices_list()
+                  if sum(row[q] * self.K(v[q]) for q in range(self.d)) + row[self.d] == 0]
+            if len(on) == 2:
+                segments.append(np.asarray([[float(x) for x in p] for p in on], dtype=float))
+        return segments
+
+    def interior_outline(self) -> List[np.ndarray]:
+        """Interior interface segments, for drawing (``d = 2`` only)."""
+        if self.d != 2:
+            raise NotImplementedError('outlines are planar only')
+        segments = []
+        for _, _, face in self._faces:
+            verts = face.vertices_list()
+            if len(verts) == 2:
+                segments.append(np.asarray([[float(x) for x in p] for p in verts], dtype=float))
+        return segments
+
+    # -- display -----------------------------------------------------------
+    def _repr_(self) -> str:
+        return repr(self)
+
+    def __repr__(self) -> str:
+        exterior = sum(len(c.exterior) for c in self.cells)
+        return (f'Polyhedral complex in R^{self.d}: {len(self.cells)} cells, '
+                f'{exterior} exterior facets, {len(self._faces)} shared faces')
+
+
+# ----------------------------------------------------------------------------
+def l_shape(base_field=QQ) -> PolyhedralComplex:
+    r"""The L-shaped domain of the paper, as three unit squares.
+
+    `\mathcal P_1 = [0,1]^2`, `\mathcal P_2 = [1,2]\times[0,1]` and
+    `\mathcal P_3 = [0,1]\times[1,2]`.  Cells 2 and 3 meet only in the vertex
+    `(1,1)`, so this is also the example where the vertex matching condition
+    matters -- though here it already follows through `\mathcal P_1`.
+
+    At degree 3 the local dimensions are `12, 9, 9`, the gluing matrix has rank
+    `12`, and `\dim W_3(\Delta) = 18`.
+    """
+    squares = [
+        [(0, 0), (1, 0), (1, 1), (0, 1)],
+        [(1, 0), (2, 0), (2, 1), (1, 1)],
+        [(0, 1), (1, 1), (1, 2), (0, 2)],
+    ]
+    return PolyhedralComplex(squares, base_field=base_field)
+
+
+def _unit_square(i, j):
+    return [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+
+
+def square_annulus(base_field=QQ) -> PolyhedralComplex:
+    r"""The square ring `[0,3]^2 \setminus (1,2)^2`, as the eight cells of a
+    `3 \times 3` grid with the middle one removed.
+
+    The interesting one: the domain is not only non-convex but **not simply
+    connected**, so the tangency condition applies to two separate boundary
+    components and the flow is forced to circulate around the hole rather than
+    to stagnate.  Each of the eight cells carries exactly two exterior facets --
+    twelve on the outer square and four on the hole -- and the four cells
+    diagonal to each other meet only at a hole corner, so four of the twelve
+    shared faces are single vertices.
+
+    No convex domain, and hence no single application of
+    :class:`~hyperplane_arrangements.polyhedral_domain.ConvexPolyhedralDomain`,
+    can express this: the construction needs the decomposition.
+    """
+    cells = [_unit_square(i, j) for j in range(3) for i in range(3) if (i, j) != (1, 1)]
+    return PolyhedralComplex(cells, base_field=base_field)
+
+
+def irregular_annulus(base_field=QQ) -> PolyhedralComplex:
+    r"""An irregular hexagonal ring: a hexagon with a hexagonal hole, six cells.
+
+    The outer boundary has vertices
+
+    .. math::
+
+        (0,1),\ (3,-1),\ (7,2),\ (6,6),\ (2,7),\ (-1,4),
+
+    and the hole has vertices `(2,\tfrac94), (3,\tfrac32), (4,\tfrac52),
+    (4,4), (\tfrac52,5), (\tfrac32,\tfrac72)`.  The `i`-th cell is the quadrilateral spanned by the
+    `i`-th and `(i+1)`-st vertex of each, so the six cells meet face to face
+    along the six segments joining a hole vertex to the outer vertex beyond it.
+
+    Like :func:`square_annulus` the domain is not simply connected, so tangency
+    applies to two boundary components.  Unlike it, **the geometry is generic**:
+    the twelve exterior facets realise ten different normal directions, only one
+    of which is axis aligned, no cell has two parallel exterior facets, and the
+    domain has no symmetry.  None of the local models therefore collapses to a
+    divisibility in a single coordinate, which is what makes it the honest test
+    of the construction -- every other named decomposition has geometry special
+    enough to shorten the algebra by hand.
+
+    Each cell carries exactly two exterior facets, one on the outer hexagon and
+    one on the hole, and exactly two interior ones.  Every shared face is a
+    facet, so unlike :func:`square_annulus` and :func:`l_shape` there is no
+    vertex-only matching condition here.
+    """
+    outer = [(0, 1), (3, -1), (7, 2), (6, 6), (2, 7), (-1, 4)]
+    hole = [(2, QQ(9) / 4), (3, QQ(3) / 2), (4, QQ(5) / 2), (4, 4),
+            (QQ(5) / 2, 5), (QQ(3) / 2, QQ(7) / 2)]
+    cells = [[outer[i], outer[(i + 1) % 6], hole[(i + 1) % 6], hole[i]]
+             for i in range(6)]
+    return PolyhedralComplex(cells, base_field=base_field)
+
+
+def plus_shape(base_field=QQ) -> PolyhedralComplex:
+    r"""A plus sign: the centre square `[1,2]^2` with four unit arms.
+
+    The cell to look at is the centre one.  Every one of its facets is shared
+    with an arm, so it has **no exterior facet at all**, and its local model is
+    the unconstrained `R_{\le k}^2`.  That degenerate case is covered by the
+    construction and is easy to drop when implementing it, so this is the
+    example that exercises it.
+
+    The four arms meet each other only at the four corners of the centre square,
+    giving four vertex-only shared faces on top of the four shared facets.
+    """
+    cells = [_unit_square(1, 1), _unit_square(0, 1), _unit_square(2, 1),
+             _unit_square(1, 0), _unit_square(1, 2)]
+    return PolyhedralComplex(cells, base_field=base_field)

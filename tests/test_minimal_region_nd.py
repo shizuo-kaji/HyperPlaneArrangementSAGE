@@ -2,7 +2,7 @@
 
 Pure-Python parts are loaded directly from file (like ``test_minimal_region.py``)
 so they run without Sage; the Sage cross-checks are guarded with
-``pytest.importorskip`` and run only inside the Sage environment.
+``require_sage`` (see ``conftest.py``) and run only inside the Sage environment.
 """
 import importlib.util
 import sys
@@ -10,6 +10,8 @@ from fractions import Fraction
 from pathlib import Path
 
 import pytest
+
+from conftest import require_sage
 
 _SRC = Path(__file__).resolve().parents[1] / "src" / "hyperplane_arrangements"
 
@@ -117,7 +119,7 @@ def test_greedy_matches_exhaustive_ell3(normals, m):
 # --------------------------------------------------------------------------- #
 
 def test_region_count_matches_sage():
-    pytest.importorskip("sage.all")
+    require_sage()
     from hyperplane_arrangements import HyperplaneArrangement as HA
     cases = [
         ([(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1)], [[F(0)], [F(0)], [F(0)], [F(-1)]]),
@@ -131,7 +133,7 @@ def test_region_count_matches_sage():
 
 
 def test_cone_roundtrip_and_chamber():
-    pytest.importorskip("sage.all")
+    require_sage()
     from hyperplane_arrangements import HyperplaneArrangement as HA
 
     normals = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1)]
@@ -153,7 +155,7 @@ def test_cone_roundtrip_and_chamber():
 
 
 def test_minimal_arrangement_end_to_end():
-    pytest.importorskip("sage.all")
+    require_sage()
     from hyperplane_arrangements import HyperplaneArrangement as HA
 
     normals = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1)]
@@ -173,3 +175,22 @@ def test_minimal_arrangement_end_to_end():
     res2 = A_gen.minimal_arrangement([1, 0, 0, 0])
     assert res2.is_A_minimal is False
     assert int(A_gen.n_regions()) > res2.chamber
+
+
+def test_assert_greedy_optimal_accepts_one_shot_iterators():
+    """Both searches iterate the inputs, so generators must be materialised.
+
+    Passing generators used to leave the exhaustive oracle with empty inputs,
+    which silently made the assertion vacuous.
+    """
+    normals = [(1, 0), (0, 1), (1, 1)]
+    counts = [2, 1, 1]
+    expected = mrnd.assert_greedy_optimal(normals, counts)
+    from_iterators = mrnd.assert_greedy_optimal(iter(normals), iter(counts))
+    assert from_iterators == expected
+
+
+def test_minchamber_nd_and_solve_minimal_nd_agree():
+    normals = [(1, 0), (0, 1), (1, 1)]
+    counts = [2, 2, 1]
+    assert mrnd.minchamber_nd(normals, counts) == mrnd.solve_minimal_nd(normals, counts).regions

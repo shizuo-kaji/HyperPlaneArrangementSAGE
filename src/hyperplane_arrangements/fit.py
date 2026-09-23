@@ -7,91 +7,130 @@ from sage.rings.rational_field import QQ
 from sage.rings.real_mpfr import RR
 from .vector_field import VectorField, VectorFieldModule
 
-def fit_vf(A, Obs, mod_gens, verbose=True):
-    r"""
-    Fit a polynomial vector field to velocity data.
+def _max_abs_coefficient(polynomials):
+    """Largest absolute coefficient over the given polynomials, or ``0``."""
+    max_coeff = 0
+    for poly in polynomials:
+        coeffs = poly.coefficients()
+        if coeffs:
+            max_coeff = max(max_coeff, max(abs(c) for c in coeffs))
+    return max_coeff
 
-    INPUT:
 
-    - ``points`` -- Coordinates of data points.
-    - ``velocities`` -- Velocity vectors at data points.
-    - ``degree`` -- Degree of the polynomial vector field.
+def _rescale(vf):
+    """Divide a vector field by its largest absolute coefficient.
+
+    Basis elements of ``D(A)`` can carry wildly different coefficient sizes,
+    which makes the least-squares design matrix badly conditioned; rescaling
+    each basis element to unit sup-norm of coefficients fixes that without
+    changing the span.  Returns ``(rescaled_field, factor)``.
+    """
+    try:
+        factor = _max_abs_coefficient(vf)
+    except (AttributeError, TypeError):
+        return vf, 1
+    if factor == 0:
+        return vf, 1
+    return VectorField([comp / factor for comp in vf]), factor
+
+
+def evaluation_matrix(basis, points, velocities, *, base_field=QQ, exact=True):
+    r"""Return the evaluation matrix ``A`` and right-hand side ``b`` of the fit.
+
+    With a basis ``phi^1, ..., phi^N`` of the model space, the least-squares
+    problem of the paper is ``min_c ||Ac - b||^2`` where
+
+    .. math::
+
+        A_{(s,q),j} = \phi^j_q(x_s), \qquad b_{(s,q)} = (u_s)_q,
+
+    the row index running over ``(sample, component)`` pairs with the component
+    varying fastest.  Two rank conditions on this matrix answer the questions a
+    residual cannot:
+
+    - ``rank A == rank [A | b]``  -- the data are exactly interpolable;
+    - ``rank A == N``             -- the minimiser is unique.
+
+    ``exact=True`` builds the matrix over ``base_field`` (rational by default)
+    so those ranks are decided by exact arithmetic rather than by a numerical
+    threshold; it falls back to ``RDF`` and reports ``exact=False`` when a
+    sample point or a basis coefficient will not coerce.
 
     OUTPUT:
 
-    - The fitted :class:`VectorField`.
+    - a triple ``(A, b, exact)``.
     """
-    v1 = A.S.gens()
+    from sage.rings.real_double import RDF
+
+    gens = basis.gens if isinstance(basis, VectorFieldModule) else list(basis)
+    if not gens:
+        ring = base_field if exact else RDF
+        return matrix(ring, 0, 0), vector(ring, []), bool(exact)
+
+    n_components = len(gens[0])
+    ambient = gens[0].S
+    variables = ambient.gens()
+    n_spatial = min(n_components, len(variables))
+
+    def _build(ring, coerce):
+        rows, rhs = [], []
+        for point, velocity in zip(points, velocities):
+            substitution = {variables[q]: coerce(point[q]) for q in range(n_spatial)}
+            if len(variables) > n_spatial:
+                substitution[variables[n_spatial]] = ring.one()
+            values = [[coerce(g[q].subs(substitution)) for g in gens]
+                      for q in range(n_spatial)]
+            rows.extend(values)
+            rhs.extend(coerce(velocity[q]) for q in range(n_spatial))
+        return matrix(ring, rows), vector(ring, rhs)
+
+    if exact:
+        try:
+            return (*_build(base_field, base_field), True)
+        except (TypeError, ValueError, ZeroDivisionError):
+            pass
+    return (*_build(RDF, lambda c: RDF(float(c))), False)
+
+
+def fit_vf(A, Obs, mod_gens, verbose=True):
+    r"""
+    Fit a polynomial vector field to velocity data by least squares.
+
+    INPUT:
+
+    - ``A`` -- the :class:`HyperplaneArrangement` supplying the ambient
+      polynomial ring; the spatial dimension is ``A.n - 1``.
+    - ``Obs`` -- a dict mapping a point to the observed velocity vector there.
+    - ``mod_gens`` -- a :class:`VectorFieldModule` (or a list of generators)
+      whose affine basis spans the search space.
+
+    OUTPUT:
+
+    - a pair ``(fitted VectorField, sum of squared residuals)``.
+    """
     if isinstance(mod_gens, VectorFieldModule):
         basis = mod_gens.affine_basis()
     else:
         basis = VectorFieldModule(mod_gens).affine_basis()
-        
-    G = basis.gens
+
+    G = [_rescale(vf)[0] for vf in basis.gens]
     if verbose:
         print(f'Basis dimension: {len(G)}')
 
-    normalized_G = []
-    for i, vf in enumerate(G):
-        norm_factor = 1
-        try:
-            max_coeff = 0
-            for comp in vf:
-                coeffs = comp.coefficients()
-                if coeffs:
-                    comp_max = max(abs(c) for c in coeffs)
-                    max_coeff = max(max_coeff, comp_max)
-
-            if max_coeff > 0:
-                try:
-                    max_coeff_float = float(max_coeff)
-                    if not np.isfinite(max_coeff_float):
-                        vf = VectorField([comp / max_coeff for comp in vf])
-                    else:
-                        vf = VectorField([comp / max_coeff for comp in vf])
-                except (OverflowError, ValueError):
-                    vf = VectorField([comp / max_coeff for comp in vf])
-        except Exception:
-            pass
-        normalized_G.append(vf)
-
-    G = normalized_G
-
-    X_rows, Y = [], []
     try:
-        for p, u in Obs.items():
-            try:
-                subs_q = {v1[i]: QQ(p[i]) for i in range(A.n - 1)}
-            except Exception:
-                subs_q = {v1[i]: RR(p[i]) for i in range(A.n - 1)}
+        # evaluation_matrix() evaluates the basis exactly; each entry is rounded
+        # to a float once, here.
+        design, rhs, _ = evaluation_matrix(G, list(Obs.keys()), list(Obs.values()))
+        X = np.array([[float(c) for c in row] for row in design.rows()], dtype=np.float64)
+        Y = np.array([float(c) for c in rhs], dtype=np.float64)
 
-            M = []
-            for base_vf in G:
-                comps = []
-                for i in range(A.n - 1):
-                    val = base_vf[i].subs(subs_q)
-                    try:
-                        fv = float(val)
-                    except Exception:
-                        fv = RR(val)
-                        fv = float(fv)
-                    comps.append(fv)
-                M.append(comps)
-
-            M = np.array(M, dtype=np.float64)
-
-            if not np.all(np.isfinite(M)):
-                continue
-
-            for i in range(A.n - 1):
-                X_rows.append(M[:, i])
-            Y.append(np.array(u, dtype=np.float64))
-
-        if not X_rows:
+        # drop the samples at which some basis field is not finite
+        n_spatial = A.n - 1
+        finite = np.isfinite(X).all(axis=1).reshape(-1, n_spatial).all(axis=1)
+        rows = np.repeat(finite, n_spatial)
+        X, Y = X[rows], Y[rows]
+        if X.shape[0] == 0:
             raise ValueError("No valid observations after evaluation; check filtering or data.")
-
-        X = np.vstack(X_rows)
-        Y = np.vstack(Y).ravel()
 
         x, _, _, _ = lstsq(X, Y)
         res = float(np.sum((X.dot(x) - Y)**2))
@@ -100,11 +139,25 @@ def fit_vf(A, Obs, mod_gens, verbose=True):
         return VectorField(derivation), res
 
     except Exception as e:
-        raise ValueError(f"Error in fitting: {str(e)}")
+        raise ValueError(f"Error in fitting: {str(e)}") from e
 
 def fit_vorticity(A, Obs, mod_gens, verbose=True):
     r"""
-    Fit a polynomial vector field to vorticity data.
+    Fit a polynomial vector field to scalar vorticity data by least squares.
+
+    INPUT:
+
+    - ``A`` -- the :class:`HyperplaneArrangement`; only ``A.n - 1 == 2`` is
+      supported, since the vorticity of a planar field is a scalar.
+    - ``Obs`` -- a dict mapping a point to the observed vorticity
+      ``dv/dx - du/dy`` there.
+    - ``mod_gens`` -- a :class:`VectorFieldModule` (or a list of generators).
+
+    OUTPUT:
+
+    - a pair ``(fitted VectorField, sum of squared residuals)``.  The fit is
+      determined only up to a curl-free field; the returned representative is
+      the least-squares solution in the chosen basis.
     """
     if A.n - 1 != 2:
         raise NotImplementedError('vorticity fitting currently supports only 2D domains')
@@ -114,39 +167,30 @@ def fit_vorticity(A, Obs, mod_gens, verbose=True):
         basis = mod_gens.affine_basis().gens
     else:
         basis = VectorFieldModule(mod_gens).affine_basis().gens
-        
+
     if verbose:
         print(f'Basis dimension: {len(basis)}')
 
-    vort_basis = [vf.rot() for vf in basis]
+    # curl of a planar field: dv/dx - du/dy, matching field_tools and
+    # ConvexPolygonFlow.vorticity.
+    vort_basis = [vf.curl() for vf in basis]
 
+    # Rescale each (basis element, its curl) pair jointly so the design matrix
+    # stays well-conditioned while the recovered field still refers to the
+    # original basis.
     normalized_vort_basis = []
     normalized_basis = []
-    norm_factors = []
     for i, vort_expr in enumerate(vort_basis):
         norm_factor = 1
         try:
-            coeffs = vort_expr.coefficients()
-            if coeffs:
-                max_coeff = max(abs(c) for c in coeffs)
-                if max_coeff > 0:
-                    try:
-                        max_coeff_float = float(max_coeff)
-                        if not np.isfinite(max_coeff_float):
-                            vort_expr = vort_expr / max_coeff
-                            norm_factor = max_coeff
-                        else:
-                            vort_expr = vort_expr / max_coeff
-                            norm_factor = max_coeff
-                    except (OverflowError, ValueError):
-                        vort_expr = vort_expr / max_coeff
-                        norm_factor = max_coeff
-        except Exception as e:
+            norm_factor = _max_abs_coefficient([vort_expr]) or 1
+        except (AttributeError, TypeError) as e:
             if verbose:
                 print(f"Vorticity basis[{i}] normalization failed: {e}")
+        if norm_factor != 1:
+            vort_expr = vort_expr / norm_factor
         normalized_vort_basis.append(vort_expr)
         normalized_basis.append(basis[i] * (1 / norm_factor) if norm_factor != 1 else basis[i])
-        norm_factors.append(norm_factor)
 
     vort_basis = normalized_vort_basis
     basis = normalized_basis
@@ -198,16 +242,21 @@ def fit_vorticity(A, Obs, mod_gens, verbose=True):
     return VectorField(derivation), residual
 
 
-def given_min_error(A, P, e0, verbose=True):
+def given_min_error(A, P, e0, verbose=True, max_degree=20):
     r"""
-    Evaluate if a fit meets the minimum error threshold.
+    Return the lowest-degree fit whose residual meets the threshold ``e0``.
+
+    Walks up the graded components of ``D_0(A)`` (the minimal generators with
+    the Euler field removed) and returns the first ``(field, residual, degree)``
+    with ``residual <= e0``.  ``max_degree`` bounds the search so that an
+    unreachable threshold raises instead of looping forever.
     """
     G = VectorFieldModule(A.minimal_generators().gens[1:])  # exclude Euler
-    k = G.gens[0].degree()
+    k = min(g.degree() for g in G.gens)
     if verbose:
         print(f'Starting with degree {k}')
 
-    while True:
+    while k <= max_degree:
         mod_gens = G.graded_component(k).gens
         u, err = fit_vf(A, P, mod_gens, verbose=verbose)
         if err <= e0:
@@ -215,3 +264,8 @@ def given_min_error(A, P, e0, verbose=True):
         k += 1
         if verbose:
             print(f'Trying degree {k}')
+
+    raise ValueError(
+        f'no fit with residual <= {e0} was found up to degree {max_degree}; '
+        'raise max_degree or relax the threshold'
+    )

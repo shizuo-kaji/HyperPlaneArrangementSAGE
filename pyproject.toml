@@ -7,23 +7,42 @@ name = "hyperplane-arrangements"
 version = "0.2.0"
 description = "Logarithmic vector fields for convex hyperplane arrangements"
 readme = "README.md"
-authors = [{name = "Maple Hyperplane Team"}]
+authors = [
+    {name = "Junyan Chu"},
+    {name = "Shizuo Kaji"},
+]
 license = {text = "MIT"}
 requires-python = ">=3.11"
+# SageMath itself is not installable from PyPI: install this package into an
+# existing Sage environment with ``sage -pip install -e .``.  numpy, scipy and
+# matplotlib ship with Sage, so they are not pinned here.
 dependencies = []
-keywords = ["sage", "arrangements", "vector-fields"]
+keywords = ["sage", "arrangements", "vector-fields", "logarithmic-derivations"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "License :: OSI Approved :: MIT License",
-    "Topic :: Scientific/Engineering :: Mathematics"
+    "Topic :: Scientific/Engineering :: Mathematics",
 ]
 
 [project.urls]
-Homepage = "https://example.com/hyperplane-arrangements"
-Documentation = "https://doc.sagemath.org/"
+Homepage = "https://github.com/shizuo-kaji/HyperplaneArrangement"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+hyperplane_arrangements = [
+    "cpp/minimal_region/solver",
+    "cpp/minimal_region/Makefile",
+    "cpp/minimal_region/*.cpp",
+]
 
 [tool.pytest.ini_options]
 # Only the formal suite under tests/ is collected; ad-hoc experiment scripts in
-# experiment_minimum_region/ (test_*.py / scratch_*.py) are NOT pytest tests.
+# experiments/ (test_*.py / scratch_*.py) are NOT pytest tests.
 testpaths = ["tests"]
-norecursedirs = ["experiment_minimum_region", "old_backup", "src", ".git", ".serena"]
+norecursedirs = ["experiments", "old_backup", "src", ".git", ".serena"]

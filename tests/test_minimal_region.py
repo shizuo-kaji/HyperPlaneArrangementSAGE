@@ -3,7 +3,7 @@
 The module is loaded directly from its file so the pure-Python tests run even
 without Sage (importing the package ``hyperplane_arrangements`` would pull in
 ``sage.all`` via ``__init__``).  The single cone-bridge test is guarded with
-``pytest.importorskip`` and runs only inside the Sage environment.
+``require_sage`` (see ``conftest.py``) and runs only inside the Sage environment.
 """
 import importlib.util
 import sys
@@ -11,6 +11,8 @@ from fractions import Fraction
 from pathlib import Path
 
 import pytest
+
+from conftest import require_sage
 
 _MR_PATH = Path(__file__).resolve().parents[1] / "src" / "hyperplane_arrangements" / "minimal_region.py"
 _spec = importlib.util.spec_from_file_location("hyperplane_arrangements.minimal_region", _MR_PATH)
@@ -108,7 +110,7 @@ def test_closed_form_values():
 
 
 def test_cone_of_lines_freeness():
-    pytest.importorskip("sage.all")
+    require_sage()
     from hyperplane_arrangements import HyperplaneArrangement
 
     # P1 is saturated with nonzero offsets, so the -c sign in the cone matters.
@@ -117,3 +119,19 @@ def test_cone_of_lines_freeness():
     assert bool(cone.is_free)
     assert sorted(int(d) for d in cone.degrees()) == [1, 3, 5]  # exp (1, a, N-a) = (1, 3, 5)
     assert mr.yoshinaga_bound(3, 5) == sol.regions == 24
+
+
+def test_with_generators_preserves_configs():
+    sol = _full([(1, 0), (0, 1), (1, 1)], [2, 2, 1])
+    assert sol.configs  # the solver records at least the primary configuration
+    refreshed = mr.with_generators(sol)
+    assert refreshed.configs == sol.configs
+    assert refreshed.generators_by_dir == mr.find_generators(sol.normals, sol.lines_by_dir)
+
+
+def test_default_cpp_solver_path_sits_next_to_the_module():
+    """The wrapper must find the solver in an installed package, not only in a
+    source checkout."""
+    path = Path(mr._default_solver_path())
+    assert path.name == "solver"
+    assert path.parent.parts[-2:] == ("cpp", "minimal_region")

@@ -5,35 +5,31 @@ import itertools
 import warnings
 from copy import copy
 from fractions import Fraction
-from typing import List, Dict, Tuple, Union, Optional, Any, Iterable
+from typing import List, Tuple, Union, Optional, Iterable
 
 import matplotlib.pyplot as plt
 import numpy as np
-from scipy.linalg import lstsq
 from scipy.spatial import ConvexHull, QhullError
 
 # Sage imports
-from sage.all import kernel,Rational,singular,random_vector,factor,diff
+from sage.all import Rational, factor
 from sage.structure.sage_object import SageObject
 from sage.misc.cachefunc import cached_method
 from sage.rings.integer_ring import ZZ
 from sage.rings.integer import Integer
 from sage.rings.rational_field import QQ
-from sage.rings.real_mpfr import RR
 from sage.rings.polynomial.polynomial_ring_constructor import PolynomialRing
 from sage.rings.ideal import Ideal
-from sage.matrix.constructor import matrix, zero_matrix, random_matrix
-from sage.modules.free_module_element import vector, zero_vector
+from sage.matrix.constructor import matrix, zero_matrix
+from sage.modules.free_module_element import vector
 from sage.arith.functions import lcm
 from sage.arith.misc import gcd
 from sage.functions.other import binomial
 from sage.functions.generalized import sgn
 from sage.misc.latex import latex
-from sage.combinat.composition import Compositions
 from sage.libs.singular.function_factory import singular_function, lib as singular_lib
-from sage.matrix.args import MatrixArgs
 from sage.modules.free_module_element import FreeModuleElement_generic_dense as module_elem
-from sage.structure.element import is_Vector, Vector, Element
+from sage.structure.element import Vector
 from sage.structure.sequence import Sequence
 
 from sage.misc.misc_c import prod
@@ -46,8 +42,6 @@ from .utils import (
     exponent_to_polynomial,
     coef_map,
     module_intersection,
-    coordinate_vectors,
-    create_generic_arrangement,
 )
 from .vector_field import VectorField, VectorFieldModule
 from .minimal_region_nd import _to_fraction as _mr_to_fraction
@@ -571,6 +565,32 @@ class HyperplaneArrangement(SageObject):
         return VectorFieldModule(gens)
 
     @cached_method
+    def tangential_generators(self):
+        r"""
+        Return the minimal generators of ``D(A)`` with the Euler field removed.
+
+        This is the module ``M(Q) = {theta in D(A) : theta_0 = 0}`` of the Euler
+        splitting ``D(Q) = S*E + M(Q)``: dehomogenising its degree-``k`` part
+        gives exactly the affine vector fields of degree at most ``k`` that are
+        tangent to every hyperplane.  ``minimal_generators()`` always puts the
+        Euler field first, so this is ``minimal_generators()[1:]``; the named
+        accessor keeps that ordering assumption in one place instead of spread
+        across the notebooks.
+
+        OUTPUT:
+
+        - A :class:`VectorFieldModule`.
+
+        EXAMPLES::
+
+        sage: from hyperplane_arrangements.arrangement import HyperplaneArrangement
+        sage: A = HyperplaneArrangement(matrix(QQ, [[1, 0, 0], [0, 1, 0], [0, 0, 1]]))
+        sage: len(A.tangential_generators())
+        2
+        """
+        return self.minimal_generators()[1:]
+
+    @cached_method
     def vf_dimension(self, k):
         r"""
         Compute the vector field dimension at a given degree.
@@ -946,23 +966,35 @@ class HyperplaneArrangement(SageObject):
             return HyperplaneArrangement(matrix(self.K, 0, self.n), multiplicity=multiplicity)
         return HyperplaneArrangement(self.mat[rows, :], multiplicity=multiplicity)
 
+    def flat_closure(self, indices) -> Tuple[int, Tuple[int, ...]]:
+        r"""Rank and carriers of the flat cut out by the hyperplanes ``indices``.
+
+        Returns ``(r, J)``: ``r`` is the rank of the rows ``indices`` (the
+        codimension of their intersection ``X``) and ``J`` lists, in order, every
+        hyperplane of the arrangement containing ``X`` -- exactly those whose
+        normal lies in the row space of ``indices``.  The empty set gives
+        ``(0, ())``.
+        """
+        key = list(indices)
+        if not key:
+            return 0, tuple()
+        submat = self.mat[key, :]
+        rank = submat.rank()
+        if rank == 0:
+            return 0, tuple()
+        row_space = submat.row_space()
+        return rank, tuple(i for i, row in enumerate(self.mat.rows()) if row in row_space)
+
     @cached_method
     def _hyperplanes_containing_independent_flat(self, indices: Tuple[int, ...]) -> Tuple[int, ...]:
-        r"""Indices of every hyperplane of ``A`` containing the flat spanned by
-        ``indices``, provided those rows are linearly independent.
+        r"""The carriers of :meth:`flat_closure`, provided ``indices`` are independent.
 
-        Independent ``indices`` of length ``k`` span a rank-``k`` flat ``X``
-        (codimension ``k``); the hyperplanes containing ``X`` are exactly those
-        whose normal lies in ``rowspace(X)``.  Returns ``()`` when the rows are
-        dependent (they then span a lower-rank flat, which is not the rank-``k``
-        flat being enumerated).
+        Independent ``indices`` of length ``k`` span a rank-``k`` flat; ``()`` is
+        returned when they are dependent (they then span a lower-rank flat, which
+        is not the rank-``k`` flat being enumerated).
         """
-        submat = self.mat[list(indices), :]
-        if submat.rank() != len(indices):
-            return tuple()
-
-        row_space = submat.row_space()
-        return tuple(i for i, row in enumerate(self.mat.rows()) if row in row_space)
+        rank, carriers = self.flat_closure(indices)
+        return carriers if rank == len(indices) else tuple()
 
     def _resolve_closure_rank(self, k: Optional[int]) -> int:
         r"""Default the closure rank ``k`` to ``n - 1`` and validate it."""
@@ -1084,30 +1116,15 @@ class HyperplaneArrangement(SageObject):
         if self.num_planes == 0:
             return Poset({tuple(): []})
 
-        rows = list(self.mat.rows())
         closure_cache = {tuple(): tuple()}
         rank_cache = {tuple(): 0}
 
         def closure(indices):
-            r"""
-            Return the closure by delegating to Sage's native HyperplaneArrangements.
-
-            OUTPUT:
-
-            - Relies on the native Sage implementation output.
-            """
+            r"""Memoised :meth:`flat_closure`, recording the rank of each flat."""
             key = tuple(sorted(indices))
             if key in closure_cache:
                 return closure_cache[key]
-
-            submat = self.mat[list(key), :]
-            rk = submat.rank()
-            if rk == 0:
-                cl = tuple()
-            else:
-                rs = submat.row_space()
-                cl = tuple(i for i, row in enumerate(rows) if row in rs)
-
+            rk, cl = self.flat_closure(key)
             closure_cache[key] = cl
             rank_cache[cl] = rk
             return cl
@@ -1206,43 +1223,39 @@ class HyperplaneArrangement(SageObject):
                         RHS.append((-c, i)) # the relation
         return (LHS, RHS)
 
-    def search_free_addition(self, a_range=range(-10, 10), b_range=range(-10, 10)):
+    def search_free_addition(self, a_range=range(-10, 10), b_range=range(-10, 10), verbose=True):
         r"""
-        Search for a free addition to the arrangement within a given range.
+        Search for a hyperplane whose addition makes the arrangement free.
+
+        Scans the candidate normals ``[c, a, b, 0, ..., 0]`` for ``c`` in
+        ``{0, 1}`` and ``(a, b)`` in ``a_range x b_range``.  Returns the first
+        such normal as a list, or ``None`` if the scan finds none.
         """
-        plane = None
-        found = False
-        try:
-            from tqdm.auto import tqdm
-        except ImportError:
-            def tqdm(iterable, *args, **kwargs):
-                r"""
-                Return the tqdm by delegating to Sage's native HyperplaneArrangements.
+        from .notebook import get_tqdm
 
-                OUTPUT:
-
-                - Relies on the native Sage implementation output.
-                """
-                return iterable
+        tqdm = get_tqdm(quiet=True)
+        found = None
         for a in tqdm(a_range):
-            if found:
+            if found is not None:
                 break
             for b in b_range:
-                if found:
+                if found is not None:
                     break
                 for c in [0, 1]:
                     plane = [c, a, b] + [0]*(self.n - 3)
                     try:
                         B = self.addition(plane)
                     except Exception:
+                        # duplicate or otherwise invalid plane; skip it
                         continue
                     if B.is_free:
-                        print("plane: ", vector(plane), "degrees: ", B.degrees())
-                        found = True
+                        if verbose:
+                            print("plane: ", vector(plane), "degrees: ", B.degrees())
+                        found = plane
                         break
-        if not found:
+        if found is None and verbose:
             print("No planes found")
-        return plane
+        return found
 
     def delta_I(self, I=None, generators=None):
         r"""
@@ -1295,7 +1308,11 @@ class HyperplaneArrangement(SageObject):
 
         result = {}
         for sub in subsets:
-            sigma = sum(sub[k] - k for k in range(ell))
+            # sigma(I) = sum_k (i_k - k) + ell, exactly as documented above.
+            # The trailing ``+ ell`` is what makes the SPOG specialisation read
+            # ``Delta_i = (-1)^i det(M_{[p] \ {i}})`` and makes ``delta_I`` agree
+            # with :meth:`saito_coefficients` term by term.
+            sigma = sum(sub[k] - k for k in range(ell)) + ell
             sign = (-1) ** sigma
             det_val = sign * m[list(sub), :].det()
             g = det_val // self.Q
@@ -1342,8 +1359,12 @@ class HyperplaneArrangement(SageObject):
             return the signed cofactor list.
         signed : bool
             Only used with ``as_dict=True``.  If ``True``, multiply each
-            determinant by the same subset sign used by ``delta_I``.
-            Signs are immaterial for the scaled minor ideal.
+            determinant by ``(-1)^{sum_k (i_k - k)}``.  This is the sign
+            convention of :meth:`scaled_minor_tensor` (and hence of
+            :meth:`scaled_minor_matrix`); it differs from :meth:`delta_I` by the
+            global factor ``(-1)^ell``.  Signs are immaterial for the scaled
+            minor ideal, and the ``p = ell + 1`` list returned by default
+            already matches :meth:`delta_I` term by term.
 
         Returns
         -------
@@ -1576,7 +1597,8 @@ class HyperplaneArrangement(SageObject):
 
         where ``g_I = det(M_I)/Q`` is the scaled ``ell``-minor and
         ``\sigma(T) = \sum_j t_j - j`` is the ``signed=True`` sign convention
-        used by :meth:`saito_coefficients` and :meth:`delta_I`.
+        used by :meth:`saito_coefficients` (that of :meth:`delta_I` differs by
+        the global factor ``(-1)^\ell``, which is immaterial here).
 
         With this convention, ``\tilde g`` satisfies the cofactor identity:
         contracting with the columns of ``M`` annihilates ``\tilde g`` in the
@@ -1756,9 +1778,9 @@ class HyperplaneArrangement(SageObject):
         rows of the antisymmetric matrix view (``k = 2``) are syzygies of $G$
         by the cofactor identity, and S-spanning rows force decomposability.
         However, the conjunction "(i) and (ii)" is **not sufficient** for
-        $G$ to generate $D(\mathcal{A})$; see ``Example 12`` of
-        ``notebooks/Saito_criterion_examples.ipynb`` for an explicit
-        ``\ell + 2``-generator counterexample.  The status of a complete
+        $G$ to generate $D(\mathcal{A})$; :func:`library.boolean_non_reflexive_list`
+        is an explicit ``\ell + 2``-generator counterexample, walked through in
+        ``notebooks/Scaled_minor_ideal_paper_examples.ipynb``.  The status of a complete
         $g_I$-only sufficient condition for $k \ge 2$ is open.
 
         Parameters
@@ -1836,6 +1858,376 @@ class HyperplaneArrangement(SageObject):
                     print("      this is a known gap between necessity and sufficiency for k >= 2.")
 
         return result
+
+    # ------------------------------------------------------------------
+    # Structural constructions used by the scaled-minor-ideal examples
+    # ------------------------------------------------------------------
+
+    def product(self, other):
+        r"""Return the product arrangement ``self x other``.
+
+        If ``self`` lives in ``K^a`` and ``other`` in ``K^b``, the product is
+        the arrangement in ``K^{a+b}`` whose normals are the rows of the block
+        matrix ``diag(self.mat, other.mat)``.  On derivation modules,
+
+        .. math::
+
+            D(\mathcal{A} \times \mathcal{B})
+            \cong \bigl(D(\mathcal{A}) \otimes_{S_a} S\bigr)
+            \oplus \bigl(D(\mathcal{B}) \otimes_{S_b} S\bigr),
+
+        so ``pd`` is the maximum of the two projective dimensions while the
+        non-free locus is the *union* of the two (pulled back) non-free loci.
+        This is the construction behind the example that separates the local
+        bound ``ht p >= pd M_p + 2`` from its global analogue.
+        """
+        if self.K != other.K:
+            raise ValueError('product requires both arrangements over the same field')
+        a, b = self.n, other.n
+        rows = [list(r) + [self.K.zero()] * b for r in self.mat.rows()]
+        rows += [[self.K.zero()] * a + list(r) for r in other.mat.rows()]
+        return HyperplaneArrangement(matrix(self.K, rows))
+
+    def localisation_at_prime(self, prime):
+        r"""Return the localisation ``A_p = {H : alpha_H \in p}``.
+
+        This is the subarrangement that controls ``D(A)_p``: for
+        ``H \notin A_p`` the form ``alpha_H`` is a unit in ``S_p``, so
+        ``D(A)_p = D(A_p)_p``.  Consequently
+
+        ``pd_{S_p} D(A)_p = pd_S D(A_p)``,
+
+        which is what :meth:`local_projective_dimension` returns.
+
+        ``prime`` may be a Sage ideal or any iterable of polynomials.
+        """
+        P = prime if hasattr(prime, 'gens') else self.S.ideal(list(prime))
+        indices = [i for i, L in enumerate(self.linear_forms()) if L in P]
+        if not indices:
+            raise ValueError('no hyperplane of the arrangement lies in the given prime')
+        return HyperplaneArrangement(self.mat[indices, :])
+
+    def local_projective_dimension(self, prime) -> int:
+        r"""Return ``pd_{S_p} D(A)_p`` for a prime ``p`` of ``S``.
+
+        Computed as ``pd_S D(A_p)`` via :meth:`localisation_at_prime`; see the
+        note there for why the two agree.
+        """
+        return self.localisation_at_prime(prime).projective_dimension()
+
+    def nonfree_locus(self, generators=None):
+        r"""Return the minimal primes of ``I_A(G)`` with their heights.
+
+        For a *generating* list ``G``, ``V(I_A(G))`` is the non-free locus of
+        ``D(A)``, independently of ``G``.  The return value is a list of pairs
+        ``(p, ht p)``, sorted by increasing height; it is empty when
+        ``I_A(G) = S``, i.e. when ``A`` is free.
+        """
+        I = self.scaled_minor_ideal(generators)
+        if I.is_one():
+            return []
+        primes = [(P, self.n - P.dimension()) for P in I.minimal_associated_primes()]
+        return sorted(primes, key=lambda t: t[1])
+
+    def local_height_pd_report(self, generators=None, verbose=True):
+        r"""Check ``ht p >= pd_{S_p} D(A)_p + 2`` on the non-free locus.
+
+        The *local* inequality holds at every prime containing ``I_A(G)``
+        (reflexivity gives ``depth D(A)_p >= 2``; Auslander--Buchsbaum does the
+        rest).  Its *global* analogue ``ht I_A(G) >= pd_S D(A) + 2`` can fail,
+        because the global projective dimension need not be attained at a
+        minimal prime of ``I_A(G)``; :meth:`product` builds such examples.
+
+        Returns a dict with keys ``is_proper``, ``height``, ``global_pd``,
+        ``global_bound_holds``, ``components`` (a list of per-minimal-prime
+        dicts ``{'prime', 'height', 'local_pd', 'ok'}``) and ``local_bound_holds``.
+        """
+        I = self.scaled_minor_ideal(generators)
+        is_proper = not I.is_one()
+        height = self.scaled_minor_ideal_height(generators)
+        global_pd = self.projective_dimension()
+
+        components = []
+        for P, ht in self.nonfree_locus(generators):
+            local_pd = self.local_projective_dimension(P)
+            components.append({
+                'prime': P,
+                'height': ht,
+                'local_pd': local_pd,
+                'ok': ht >= local_pd + 2,
+            })
+
+        result = {
+            'is_proper': is_proper,
+            'height': height,
+            'global_pd': global_pd,
+            'global_bound_holds': (not is_proper) or height >= global_pd + 2,
+            'components': components,
+            'local_bound_holds': all(c['ok'] for c in components),
+        }
+
+        if verbose:
+            print(f"  ht I_A(G) = {height},  pd_S D(A) = {global_pd}")
+            print(f"  global bound ht >= pd + 2:   {result['global_bound_holds']}")
+            for c in components:
+                mark = 'OK' if c['ok'] else 'FAILS'
+                print(f"    p = {list(c['prime'].gens())}")
+                print(f"      ht p = {c['height']},  pd D(A)_p = {c['local_pd']}"
+                      f"  ->  ht >= pd + 2: {mark}")
+            print(f"  local bound at every minimal prime: {result['local_bound_holds']}")
+
+        return result
+
+    # ------------------------------------------------------------------
+    # Syzygies of an arbitrary candidate list; normalised Hilbert--Burch
+    # ------------------------------------------------------------------
+
+    def syzygy_matrix(self, generators=None):
+        r"""Return the syzygy matrix ``N`` of a candidate list ``G``.
+
+        The rows of ``N`` generate ``Syz_S(G) \subseteq S^p``, so
+        ``N * M[G] = 0``.  Unlike :meth:`relations`, this accepts an arbitrary
+        list of derivations rather than only ``self.minimal_generators()``.
+        """
+        m = self._to_matrix(generators if generators is not None else self.minimal_generators())
+        rows = [module_elem(self.S ** self.n, tuple(m[i])) for i in range(m.nrows())]
+        rel = syz(Sequence(rows))
+        if not rel:
+            return matrix(self.S, 0, m.nrows())
+        return matrix(self.S, [list(r) for r in rel])
+
+    def syzygy_minor_ideal(self, generators=None):
+        r"""Return the ideal of maximal minors of the syzygy matrix ``N``.
+
+        With ``p`` candidates and ``s = p - ell`` this is ``I_s(N)``.  By the
+        normalised Hilbert--Burch theorem it equals ``I_A(G)`` whenever ``G``
+        generates ``D(A)`` and ``pd_S D(A) <= 1``; see
+        :meth:`check_normalised_hilbert_burch`.
+        """
+        N = self.syzygy_matrix(generators)
+        s = N.ncols() - self.n
+        if s <= 0 or N.nrows() < s:
+            return self.S.ideal(self.S.zero())
+        minors = [N[list(R), list(C)].det()
+                  for R in itertools.combinations(range(N.nrows()), s)
+                  for C in itertools.combinations(range(N.ncols()), s)]
+        nonzero = [f for f in minors if f != 0]
+        if not nonzero:
+            return self.S.ideal(self.S.zero())
+        return self.S.ideal(nonzero)
+
+    def check_normalised_hilbert_burch(self, generators=None, verbose=True):
+        r"""Verify the normalised Hilbert--Burch theorem for ``G``.
+
+        For ``p = ell + s`` candidates whose syzygy module ``Z`` is *free* of
+        rank ``s`` with matrix ``N``, the theorem states that the scaled minors
+        of ``M[G]`` are the maximal minors of ``N`` up to one global constant:
+
+        .. math::
+
+            \det M_K[G] = c\,Q(\mathcal{A})\,\varepsilon(K)\,n_{[p]\setminus K},
+            \qquad
+            \varepsilon(K) = (-1)^{\sum_j (i_j - j)},
+
+        so that ``I_A(G) = I_s(N)``, and the degree bookkeeping reads
+        ``deg n_T = e = \sum_i d_i - |A|``.  The hypothesis that ``Z`` be free
+        holds exactly when it is generated by ``s`` elements; this is checked
+        and reported rather than assumed.
+
+        Returns a dict with keys ``p``, ``s``, ``syzygy_is_free``,
+        ``constant`` (the ``c`` above, or ``None``), ``minors_match``,
+        ``ideals_match``, ``e``, ``degree_ok``.
+        """
+        G = list(generators if generators is not None else self.minimal_generators())
+        m = self._to_matrix(G)
+        p, ell = m.nrows(), self.n
+        s = p - ell
+        if s < 1:
+            raise ValueError(f'check_normalised_hilbert_burch requires p > ell, got p={p}, ell={ell}')
+
+        N = self.syzygy_matrix(G)
+        syzygy_is_free = (N.nrows() == s)
+
+        e = sum(self._homogeneous_degree(g) for g in G) - self.num_planes
+
+        degs = [self._homogeneous_degree(g) for g in G]
+        constant = None
+        minors_match = False
+        degree_ok = False
+        if syzygy_is_free:
+            ratios = set()
+            ok = True
+            degrees_ok = True
+            for K in itertools.combinations(range(p), ell):
+                T = [j for j in range(p) if j not in K]
+                eps = (-1) ** sum(K[j] - j for j in range(ell))
+                nT = N[:, T].det()
+                gK = m[list(K), :].det() // self.Q
+                if nT == 0:
+                    if gK != 0:
+                        ok = False
+                    continue
+                ratios.add(self.S.fraction_field()(gK) / (eps * nT))
+                # deg n_T = e - sum_{i in T} d_i, the graded form of e = sum d_i - |A|.
+                if nT.degree() != e - sum(degs[i] for i in T):
+                    degrees_ok = False
+            if ok and len(ratios) == 1:
+                constant = ratios.pop()
+                minors_match = (constant.denominator().degree() == 0
+                                and constant.numerator().degree() == 0)
+            elif ok and not ratios:
+                minors_match = True
+            degree_ok = degrees_ok
+
+        ideals_match = self.syzygy_minor_ideal(G) == self.scaled_minor_ideal(G)
+
+        result = {
+            'p': p,
+            's': s,
+            'syzygy_is_free': syzygy_is_free,
+            'constant': constant,
+            'minors_match': minors_match,
+            'ideals_match': ideals_match,
+            'e': e,
+            'degree_ok': degree_ok,
+        }
+
+        if verbose:
+            print(f"  p = {p}, ell = {ell}, s = p - ell = {s}")
+            print(f"  Syz(G) free of rank s:                    {syzygy_is_free}")
+            print(f"  det M_K = c Q eps(K) n_{{[p]\\K}}:           {minors_match}"
+                  + (f"   (c = {constant})" if constant is not None else ""))
+            print(f"  I_A(G) = I_s(N):                          {ideals_match}")
+            print(f"  e = sum d_i - |A| = {e};  deg n_T = e - sum_{{i in T}} d_i: {degree_ok}")
+        return result
+
+    @staticmethod
+    def _homogeneous_degree(g):
+        r"""Return the (common) polynomial degree of a homogeneous derivation."""
+        v = HyperplaneArrangement._to_vector(g)
+        degs = {f.degree() for f in v if f != 0}
+        if len(degs) != 1:
+            raise ValueError(f'derivation is not homogeneous: component degrees {sorted(degs)}')
+        return int(degs.pop())
+
+    def fitting_ideal(self, j, generators=None):
+        r"""Return the Fitting ideal ``Fitt_j(E)`` of the module ``E = S G``.
+
+        With ``p`` generators and syzygy matrix ``N`` (a presentation
+        ``S^{rows} --N^T--> S^p --> E``), ``Fitt_j(E) = I_{p-j}(N^T)``.  For a
+        generating list ``G`` this is ``Fitt_j(D(A))``.
+
+        ``Fitt_ell(D(A))`` and ``I_A(G)`` always have the same radical -- both
+        define the non-free locus -- and coincide when ``pd_S D(A) <= 1``, but
+        they differ in general.
+        """
+        N = self.syzygy_matrix(generators)
+        p = N.ncols()
+        size = p - int(j)
+        if size <= 0:
+            return self.S.ideal(self.S.one())
+        if size > min(N.nrows(), p):
+            return self.S.ideal(self.S.zero())
+        minors = [N[list(R), list(C)].det()
+                  for R in itertools.combinations(range(N.nrows()), size)
+                  for C in itertools.combinations(range(p), size)]
+        nonzero = [f for f in minors if f != 0]
+        if not nonzero:
+            return self.S.ideal(self.S.zero())
+        return self.S.ideal(nonzero)
+
+    def generation_defect(self, generators, verbose=True):
+        r"""Measure the failure of ``G`` to generate ``D(A)``.
+
+        Returns data on the obstruction module ``D(A)/E``, where ``E = S G``:
+        its Krull dimension and, when that is zero, its dimension as a
+        ``K``-vector space.  Under the hypothesis ``ht I_A(G) >= 3`` one has
+        ``E^{**} = D(A)``, so ``D(A)/E \cong E^{**}/E`` is exactly the
+        obstruction to reflexivity of ``E``.
+
+        The quotient is presented through Singular's ``modulo``; the
+        conventions are ``dim = -1`` and ``vdim = 0`` for the zero module,
+        i.e. when ``G`` does generate.
+
+        Returns a dict with keys ``generates``, ``dimension``, ``vdim``.
+        """
+        from sage.all import singular as _sing
+        _sing.eval('ring Rdefect = 0,(' + ','.join(str(v) for v in self.v) + '),dp;')
+
+        def _module(name, vecs):
+            body = ','.join(
+                '[' + ','.join(str(c) for c in self._to_vector(g)) + ']' for g in vecs
+            )
+            _sing.eval(f'module {name} = {body};')
+
+        _module('Ecand', list(generators))
+        _module('Mfull', list(self.minimal_generators()))
+        _sing.eval('module Qdefect = std(modulo(Mfull, Ecand));')
+        dim = int(_sing.eval('string(dim(Qdefect))'))
+        vdim_raw = _sing.eval('string(vdim(Qdefect))')
+        vdim = int(vdim_raw) if vdim_raw.strip().lstrip('-').isdigit() else None
+        generates = (dim == -1)
+
+        result = {'generates': generates, 'dimension': dim, 'vdim': vdim}
+        if verbose:
+            if generates:
+                print("  G generates D(A):  D(A)/SG = 0")
+            else:
+                print(f"  G does not generate: dim D(A)/SG = {dim}, "
+                      f"dim_K D(A)/SG = {vdim if vdim is not None else 'infinite'}")
+        return result
+
+    # ------------------------------------------------------------------
+    # Euler restriction
+    # ------------------------------------------------------------------
+
+    def euler_restriction(self, ind_or_H, generators=None):
+        r"""Return ``(A^H, [rho_H(theta)])`` for the Euler restriction map.
+
+        For ``H = ker(alpha_H) \in A`` the Euler restriction
+        ``rho_H: D(A) -> D(A^H)`` sends ``theta`` to the derivation it induces
+        on ``H``; it is well defined because ``theta(alpha_H) \in (alpha_H)``.
+
+        Concretely, let ``piv`` be the first index with ``alpha_H``-coefficient
+        ``h_piv \ne 0``.  Then ``(x_j)_{j \ne piv}`` are coordinates on ``H``
+        -- exactly the ones :meth:`restriction` uses -- and for
+        ``theta = \sum_i f_i \partial_{x_i}``,
+
+        ``rho_H(theta) = \sum_{j \ne piv} \bar f_j \partial_{x_j}``,
+
+        the bar denoting substitution of
+        ``x_piv = -(1/h_piv) \sum_{j \ne piv} h_j x_j``.
+
+        The returned derivations live over the ring of ``A^H``; together with
+        one extra ``eta \in D(A^H)`` they form the lists ``G_H`` to which the
+        generator criterion applies over ``S/(alpha_H)``.
+        """
+        if isinstance(ind_or_H, (int, Integer)):
+            h = self.mat[int(ind_or_H)]
+        elif isinstance(ind_or_H, (list, tuple)):
+            h = vector(self.K, ind_or_H)
+        else:
+            h = ind_or_H
+        piv = next((j for j in range(self.n) if h[j] != 0), None)
+        if piv is None:
+            raise ValueError('the restricting hyperplane has zero normal vector')
+
+        AH = self.restriction(ind_or_H)
+        keep = [j for j in range(self.n) if j != piv]
+        y = AH.S.gens()
+        image = [None] * self.n
+        for idx, j in enumerate(keep):
+            image[j] = y[idx]
+        image[piv] = -sum(AH.K(h[j]) * y[idx] for idx, j in enumerate(keep)) / AH.K(h[piv])
+
+        gens = list(generators if generators is not None else self.minimal_generators())
+        restricted = []
+        for g in gens:
+            f = self._to_vector(g)
+            restricted.append(
+                VectorField(vector(AH.S, [AH.S(f[j](*image)) for j in keep]), AH.S)
+            )
+        return AH, restricted
 
     def determinant_ideal(self, verbose=False):
         r"""
@@ -1961,18 +2353,6 @@ class HyperplaneArrangement(SageObject):
         ax.axis('off')
         return ax
 
-    def plot_arr(self, **kwargs):
-        r"""
-        Plot the hyperplanes of the arrangement.
-        """
-        return self.plot(u=None, **kwargs)
-
-    def plot_vfield(self, u, **kwargs):
-        r"""
-        Plot a vector field.
-        """
-        return self.plot(u=u, **kwargs)
-
     def _line_ends(self,alpha,xlim=None,ylim=None):
         r"""
         Internal helper method `_line_ends`.
@@ -1992,28 +2372,157 @@ class HyperplaneArrangement(SageObject):
             xlim = (xlim[0], -(b*ylim[0]+c)/a)
         return [(-c/a,q) if b==0 else (p,(-c-a*p)/b) for p,q in zip(xlim,(ylim[1],ylim[0]))]
 
+    def projective_dimension(self) -> int:
+        r"""Return ``pd_S D(A)``, read off the minimal free resolution.
+
+        ``0`` means free, ``1`` means plus-one generated, and by
+        ``pd D(A) <= ell - 2`` the value is bounded by the rank.
+        """
+        return self.free_resolution()._length - 1
+
+    def freeness_class(self) -> str:
+        r"""One-word classification of ``D(A)``: ``'free'``, ``'SPOG'`` or ``'pd=k'``.
+
+        The three notebooks each grew their own copy of this ``if/elif/else``;
+        it lives here so the labels stay identical across them.
+        """
+        if self.is_free:
+            return 'free'
+        if self.is_spog():
+            return 'SPOG'
+        return f'pd={self.projective_dimension()}'
+
+    def deletion_survey(self, indices=None, *, pairs=True, skip_free=True,
+                        extended=False):
+        r"""Survey the single and double deletions of this arrangement.
+
+        This is the structured form of the "list all minus-two" sweeps that the
+        notebooks run: for each hyperplane ``H_i`` it records the deletion
+        ``A \setminus \{H_i\}`` and the restriction ``A^{H_i}``, and then, unless
+        the single deletion is already free, every pair deletion
+        ``A \setminus \{H_i, H_j\}`` with ``j > i``.
+
+        INPUT:
+
+        - ``indices`` -- hyperplanes to survey; defaults to all of them.
+        - ``pairs`` -- if ``False``, stop after the single deletions.
+        - ``skip_free`` -- if ``True`` (the default, matching the notebooks), do
+          not expand the pairs under an ``H_i`` whose single deletion is free.
+        - ``extended`` -- also record, for each pair, the localisation
+          ``A_{ij}`` and the two iterated restrictions ``A_i^j`` and ``A_j^i``
+          together with their multi-arrangement degrees.  This is markedly
+          slower, so it is off by default.
+
+        OUTPUT:
+
+        A list of dicts, one per surveyed ``i``, with keys ``index``,
+        ``deletion_degrees``, ``deletion_class``, ``deletion_is_free``,
+        ``restriction_degrees``, ``restriction_is_free``,
+        ``restriction_class`` and ``pairs`` -- itself a list of dicts keyed by
+        ``indices``, ``degrees`` and ``class`` (plus the extended fields when
+        requested).
+
+        Pass the result to :meth:`format_deletion_survey` for the printed form.
+        """
+        if indices is None:
+            indices = range(self.num_planes)
+
+        records = []
+        for i in indices:
+            i = int(i)
+            deletion = self.deletion([i])
+            restriction = self.restriction(i)
+            record = {
+                'index': i,
+                'deletion_degrees': deletion.degrees(),
+                'deletion_class': deletion.freeness_class(),
+                'deletion_is_free': bool(deletion.is_free),
+                'restriction_degrees': restriction.degrees(),
+                'restriction_is_free': bool(restriction.is_free),
+                'restriction_class': restriction.freeness_class(),
+                'pairs': [],
+            }
+
+            if pairs and not (skip_free and deletion.is_free):
+                for j in range(i + 1, self.num_planes):
+                    Bij = self.deletion([i, j])
+                    entry = {
+                        'indices': (i, j),
+                        'degrees': Bij.degrees(),
+                        'class': Bij.freeness_class(),
+                    }
+                    if extended:
+                        # Note the index shift: after deleting H_i the remaining
+                        # hyperplanes are renumbered, so H_j becomes H_{j-1}.
+                        # ``deletion`` is A \ {H_i}, already computed above.
+                        A_ij = deletion.restriction(j - 1)
+                        A_ji = self.deletion([j]).restriction(i)
+                        entry.update({
+                            'localisation_degrees': self.localisation([i, j]).degrees(),
+                            'restriction_ij_degrees': A_ij.degrees(),
+                            'restriction_ji_degrees': A_ji.degrees(),
+                            'multi_restriction_ij_degrees':
+                                A_ij.compute_multi_minimal_generators().degrees(),
+                            'multi_restriction_ji_degrees':
+                                A_ji.compute_multi_minimal_generators().degrees(),
+                        })
+                    record['pairs'].append(entry)
+
+            records.append(record)
+        return records
+
+    @staticmethod
+    def format_deletion_survey(records, extended=False) -> str:
+        r"""Render :meth:`deletion_survey` output as text."""
+        out = []
+        for record in records:
+            i = record['index']
+            out.append(f"\nLooking at {i}-th plane")
+            out.append(
+                f"  del {i}: {record['deletion_class']}, degrees = {record['deletion_degrees']}"
+            )
+            out.append(
+                f"  Res to {i}: free? {record['restriction_is_free']}, "
+                f"{record['restriction_degrees']}, {record['restriction_class']}"
+            )
+            if not record['pairs']:
+                if record['deletion_is_free']:
+                    out.append(f"  del {i} is free -- pairs not expanded")
+                continue
+            for entry in record['pairs']:
+                out.append(
+                    f"  {entry['class']}: del {entry['indices']} degrees {entry['degrees']}"
+                )
+                if extended and 'localisation_degrees' in entry:
+                    out.append(
+                        f"      localisation {entry['localisation_degrees']}"
+                    )
+                    out.append(
+                        f"      restriction  A_i^j {entry['restriction_ij_degrees']}"
+                        f"  A_j^i {entry['restriction_ji_degrees']}"
+                    )
+                    out.append(
+                        f"      multi-restr. A_i^j {entry['multi_restriction_ij_degrees']}"
+                        f"  A_j^i {entry['multi_restriction_ji_degrees']}"
+                    )
+        return "\n".join(out)
+
+    def print_deletion_survey(self, indices=None, **kwargs):
+        r"""Run :meth:`deletion_survey` and print it; returns the records."""
+        records = self.deletion_survey(indices=indices, **kwargs)
+        print(self.format_deletion_survey(records, extended=kwargs.get('extended', False)))
+        return records
+
     def list_ntf2(self, i):
         r"""
-        List near-to-free arrangements.
+        List near-to-free arrangements around the ``i``-th hyperplane.
+
+        Thin wrapper over :meth:`deletion_survey` kept for backward
+        compatibility; returns ``{(i, j): degrees}`` as it always did.
         """
-        results = {}
-        B = self.deletion([i])
-        if B.is_free:
-            print(f"del {i} is free", B.degrees())
-        else:
-            C = self.restriction(i)
-            print(f"Res to {i} free?: {C.is_free}")
-            for j in range(i + 1, self.num_planes):
-                B = self.deletion([i, j])
-                results[(i, j)] = B.degrees()
-                if B.is_spog():
-                    print('SPOG:', (i, j), B.degrees())
-                elif B.is_free:
-                    print('free: ', (i, j), B.degrees())
-                else:
-                    st = f"pd={len(B.free_resolution()) - 1}"
-                    print(st, (i, j), B.degrees())
-        return results
+        records = self.print_deletion_survey([i])
+        return {entry['indices']: entry['degrees']
+                for record in records for entry in record['pairs']}
 
     def compute_basis(self, k0):
         r"""

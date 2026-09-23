@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import itertools
-from typing import Iterable, Optional
 
 
 def generator_list(A, generators=None):

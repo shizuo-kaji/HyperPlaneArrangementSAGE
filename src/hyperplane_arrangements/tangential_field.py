@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from matplotlib.path import Path
+
+from .field_tools import _rng, sample_random_points_in_polygon
 
 
 @dataclass
@@ -67,7 +69,7 @@ class ConvexPolygonFlow:
         if np.linalg.det(np.array([[verts[1, 0] - verts[0, 0], verts[2, 0] - verts[0, 0]],
                                     [verts[1, 1] - verts[0, 1], verts[2, 1] - verts[0, 1]]])) == 0:
             raise ValueError("polygon vertices must be non-collinear")
-        self.rng = np.random.default_rng(int(seed) if seed is not None else None)
+        self.rng = _rng(seed)
         self.vertices = self._ensure_ccw(verts)
         self.path = Path(self.vertices)
         self.bounds = np.array([self.vertices.min(axis=0), self.vertices.max(axis=0)])
@@ -88,41 +90,38 @@ class ConvexPolygonFlow:
         value = self._raw_velocity(point_arr)
         return self._project_to_tangent(point_arr, value)
 
+    def _velocity_stencil(self, point: Tuple[float, float], h: float):
+        """Return the four central-difference neighbours ``(x±h, y)``, ``(x, y±h)``.
+
+        Names follow the *shifted coordinate*: ``at_x_plus`` is the velocity at
+        ``(x + h, y)``, so an ``x``-derivative uses the ``x`` pair and a
+        ``y``-derivative the ``y`` pair.
+        """
+        x, y = point
+        at_x_plus = self.velocity(tuple(self._project_inside(np.array([x + h, y]))))
+        at_x_minus = self.velocity(tuple(self._project_inside(np.array([x - h, y]))))
+        at_y_plus = self.velocity(tuple(self._project_inside(np.array([x, y + h]))))
+        at_y_minus = self.velocity(tuple(self._project_inside(np.array([x, y - h]))))
+        return at_x_plus, at_x_minus, at_y_plus, at_y_minus
+
     def vorticity(self, point: Tuple[float, float], h: float = 1e-4) -> float:
         """Return the scalar vorticity ``∂v/∂x - ∂u/∂y`` via central differences."""
-        x, y = point
-        vx_plus = self.velocity(tuple(self._safe_point(np.array([x + h, y]))))
-        vx_minus = self.velocity(tuple(self._safe_point(np.array([x - h, y]))))
-        vy_plus = self.velocity(tuple(self._safe_point(np.array([x, y + h]))))
-        vy_minus = self.velocity(tuple(self._safe_point(np.array([x, y - h]))))
-        dv_dx = (vy_plus[1] - vy_minus[1]) / (2 * h)
-        du_dy = (vx_plus[0] - vx_minus[0]) / (2 * h)
+        at_x_plus, at_x_minus, at_y_plus, at_y_minus = self._velocity_stencil(point, h)
+        dv_dx = (at_x_plus[1] - at_x_minus[1]) / (2 * h)
+        du_dy = (at_y_plus[0] - at_y_minus[0]) / (2 * h)
         return dv_dx - du_dy
 
     def divergence(self, point: Tuple[float, float], h: float = 1e-4) -> float:
         """Return ``∂u/∂x + ∂v/∂y`` evaluated numerically."""
-        x, y = point
-        ux_plus = self.velocity(tuple(self._safe_point(np.array([x + h, y]))))
-        ux_minus = self.velocity(tuple(self._safe_point(np.array([x - h, y]))))
-        uy_plus = self.velocity(tuple(self._safe_point(np.array([x, y + h]))))
-        uy_minus = self.velocity(tuple(self._safe_point(np.array([x, y - h]))))
-        du_dx = (ux_plus[0] - ux_minus[0]) / (2 * h)
-        dv_dy = (uy_plus[1] - uy_minus[1]) / (2 * h)
+        at_x_plus, at_x_minus, at_y_plus, at_y_minus = self._velocity_stencil(point, h)
+        du_dx = (at_x_plus[0] - at_x_minus[0]) / (2 * h)
+        dv_dy = (at_y_plus[1] - at_y_minus[1]) / (2 * h)
         return du_dx + dv_dy
 
     def sample_random_points(self, n: int) -> np.ndarray:
         """Sample ``n`` points uniformly inside the polygon via rejection."""
-        samples: List[np.ndarray] = []
-        attempts = 0
-        max_attempts = 20 * n
-        while len(samples) < n and attempts < max_attempts:
-            attempts += 1
-            candidate = self.rng.uniform(self.bounds[0], self.bounds[1])
-            if self.path.contains_point(candidate):
-                samples.append(candidate)
-        if len(samples) < n:
-            raise RuntimeError("failed to sample enough interior points; check polygon size")
-        return np.vstack(samples)
+        return sample_random_points_in_polygon(self.vertices, n, seed=self.rng,
+                                               max_attempts_factor=20)
 
     def sample_velocity(self, n: int, noise: float = 0.0) -> Dict[Tuple[float, float], np.ndarray]:
         """Return ``n`` random points mapped to their velocity vectors."""
@@ -134,17 +133,6 @@ class ConvexPolygonFlow:
                 vel += self.rng.normal(scale=noise, size=2)
             result[(float(pt[0]), float(pt[1]))] = vel
         return result
-
-    def sample_vorticity(self, n: int, noise: float = 0.0) -> Dict[Tuple[float, float], float]:
-        """Return ``n`` random points mapped to vorticity values."""
-        points = self.sample_random_points(n)
-        data: Dict[Tuple[float, float], float] = {}
-        for pt in points:
-            omega = self.vorticity(tuple(pt))
-            if noise > 0:
-                omega += float(self.rng.normal(scale=noise))
-            data[(float(pt[0]), float(pt[1]))] = omega
-        return data
 
     # ------------------------------------------------------------------
     # simulation helpers
@@ -234,14 +222,6 @@ class ConvexPolygonFlow:
             if self.path.contains_point(candidate):
                 return candidate
         return self.centroid.copy()
-
-    def _safe_point(self, coords: np.ndarray) -> np.ndarray:
-        r"""
-        Internal helper method `_safe_point`.
-        """
-        if self.path.contains_point(coords):
-            return coords
-        return self._project_inside(coords)
 
     # ------------------------------------------------------------------
     # field evaluation helpers

@@ -2,12 +2,30 @@
 
 from __future__ import annotations
 
-from typing import Callable, Iterable, Optional, Sequence, Tuple
+from itertools import combinations
+from typing import Callable, Optional, Sequence, Tuple
 
 import numpy as np
 from matplotlib.colors import TwoSlopeNorm
 from matplotlib.patches import Polygon as PolygonPatch
 from matplotlib.path import Path as MplPath
+
+
+def _rng(seed) -> np.random.Generator:
+    """Build a NumPy generator, tolerating Sage integers as seeds.
+
+    Under the SageMath kernel the preparser turns integer literals into Sage
+    ``Integer`` objects, which ``np.random.default_rng`` rejects outright
+    (``SeedSequence expects int or sequence of ints``).  Coercing here means
+    callers can write ``seed=4321`` in a notebook without wrapping every literal.
+    An existing ``Generator`` is returned as is, so a caller that owns a random
+    stream can keep drawing from it.
+    """
+    if seed is None:
+        return np.random.default_rng()
+    if isinstance(seed, np.random.Generator):
+        return seed
+    return np.random.default_rng(int(seed))
 
 
 def polygon_outline(vertices: Sequence[Sequence[float]]) -> np.ndarray:
@@ -60,9 +78,12 @@ def sample_random_points_in_polygon(
     min_dist_between_points: float = 0.0,
     max_attempts_factor: int = 3000,
 ) -> np.ndarray:
-    """Sample random points inside a polygon by rejection from its bounding box."""
+    """Sample random points inside a polygon by rejection from its bounding box.
+
+    ``seed`` may also be a NumPy ``Generator``, which is then drawn from directly.
+    """
     vertices = np.asarray(vertices, dtype=float)
-    rng = np.random.default_rng(seed)
+    rng = _rng(seed)
     mins = vertices.min(axis=0)
     maxs = vertices.max(axis=0)
     path = MplPath(vertices)
@@ -88,13 +109,25 @@ def sample_random_points_in_polygon(
     return np.asarray(points, dtype=float)
 
 
+def evaluate_affine_field(vf, point: Sequence[float], variables, chart=None) -> np.ndarray:
+    """Evaluate an affine vector field at one point, in floating point.
+
+    The field's first ``len(variables)`` components are polynomials in
+    ``variables``; ``chart`` is the cone variable, set to ``1`` when given.
+    This single-point path substitutes through Sage; use
+    ``ConvexPolyhedralDomain.evaluate`` for many points.
+    """
+    d = len(variables)
+    subs = {variables[q]: float(point[q]) for q in range(d)}
+    if chart is not None:
+        subs[chart] = 1
+    return np.array([float(comp.subs(subs)) for comp in list(vf)[:d]], dtype=float)
+
+
 def evaluate_planar_field(A, vf, point: Sequence[float]) -> np.ndarray:
     """Evaluate a 2-D affine vector field at ``point``."""
     gens = A.S.gens()
-    subs = {gens[0]: float(point[0]), gens[1]: float(point[1])}
-    if len(gens) > 2:
-        subs[gens[2]] = 1
-    return np.array([float(comp.subs(subs)) for comp in vf[:2]], dtype=float)
+    return evaluate_affine_field(vf, point, gens[:2], gens[2] if len(gens) > 2 else None)
 
 
 def evaluate_planar_field_batch(A, vf, points: Sequence[Sequence[float]]) -> np.ndarray:
@@ -105,20 +138,30 @@ def evaluate_planar_field_batch(A, vf, points: Sequence[Sequence[float]]) -> np.
 
 def evaluate_planar_vorticity(A, vf, point: Sequence[float]) -> float:
     """Evaluate scalar vorticity ``dv/dx - du/dy`` for a 2-D vector field."""
-    from sage.all import diff
-
-    gens = A.S.gens()
-    x, y = gens[0], gens[1]
-    subs = {x: float(point[0]), y: float(point[1])}
-    if len(gens) > 2:
-        subs[gens[2]] = 1
-    return float(diff(vf[1], x).subs(subs) - diff(vf[0], y).subs(subs))
+    return float(evaluate_planar_vorticity_batch(A, vf, [point])[0])
 
 
 def evaluate_planar_vorticity_batch(A, vf, points: Sequence[Sequence[float]]) -> np.ndarray:
-    """Evaluate scalar vorticity at many points."""
+    """Evaluate scalar vorticity at many points.
+
+    The curl is a property of the field, not of the sample, so it is formed once
+    and then substituted.  Differentiating inside the loop instead -- as an
+    earlier version did -- dominates the cost as soon as the notebooks evaluate
+    on a grid.
+    """
+    from sage.all import diff
+
     pts = np.atleast_2d(np.asarray(points, dtype=float))
-    return np.array([evaluate_planar_vorticity(A, vf, pt) for pt in pts], dtype=float)
+    gens = A.S.gens()
+    x, y = gens[0], gens[1]
+    curl = diff(vf[1], x) - diff(vf[0], y)
+    tail = {gens[2]: 1} if len(gens) > 2 else {}
+    out = np.empty(pts.shape[0], dtype=float)
+    for i, pt in enumerate(pts):
+        subs = {x: float(pt[0]), y: float(pt[1])}
+        subs.update(tail)
+        out[i] = float(curl.subs(subs))
+    return out
 
 
 def grid_inside_polygon(
@@ -206,32 +249,6 @@ def plot_stream_panel(
     ax.set_frame_on(False)
 
 
-def plot_vorticity_samples(ax, points, values, title: str, cmap: str = "RdBu_r"):
-    """Draw colored vorticity samples on a Matplotlib axis."""
-    pts = np.asarray(points, dtype=float)
-    values = np.asarray(values, dtype=float)
-    vmax = float(np.max(np.abs(values)))
-    if vmax == 0:
-        vmax = 1.0
-    norm = TwoSlopeNorm(vmin=-vmax, vcenter=0.0, vmax=vmax)
-    scatter = ax.scatter(
-        pts[:, 0],
-        pts[:, 1],
-        c=values,
-        cmap=cmap,
-        norm=norm,
-        s=60,
-        edgecolors="black",
-        linewidths=0.5,
-    )
-    ax.set_title(title)
-    ax.set_aspect("equal")
-    ax.set_xticks([])
-    ax.set_yticks([])
-    ax.set_frame_on(False)
-    return scatter
-
-
 def boundary_samples(vertices: Sequence[Sequence[float]], samples_per_edge: int = 120):
     """Sample boundary points, outward normals, and normalized arclengths."""
     vertices = np.asarray(vertices, dtype=float)
@@ -257,23 +274,31 @@ def boundary_samples(vertices: Sequence[Sequence[float]], samples_per_edge: int 
     return np.asarray(points, dtype=float), np.asarray(normals, dtype=float), np.asarray(edge_s, dtype=float)
 
 
-def _fixed_total_exponents(total: int, dimension: int):
-    if dimension == 1:
-        return [(total,)]
-    out = []
-    for first in range(total + 1):
-        for tail in _fixed_total_exponents(total - first, dimension - 1):
-            out.append((first, *tail))
-    return out
-
-
 def monomial_exponents(degree: int, dimension: int = 2):
-    """Return exponent tuples for monomials of total degree up to ``degree``."""
-    if dimension < 1:
-        raise ValueError("dimension must be positive")
+    """Exponent tuples of the monomials of total degree at most ``degree``.
+
+    Ordered by total degree, then lexicographically, so that columns built from
+    them are grouped by degree (``ConvexPolyhedralDomain.boundary_matrix`` relies
+    on this).  ``dimension == 0`` gives the single empty tuple, which the
+    ``d = 1`` facet restrictions need.
+    """
+    if dimension < 0:
+        raise ValueError("dimension must be non-negative")
+    if degree < 0:
+        return []
+    if dimension == 0:
+        return [()]
     out = []
-    for d in range(degree + 1):
-        out.extend(_fixed_total_exponents(d, dimension))
+    for total in range(degree + 1):
+        # stars and bars: the bar positions determine the exponents
+        for bars in combinations(range(total + dimension - 1), dimension - 1):
+            previous = -1
+            exps = []
+            for bar in bars:
+                exps.append(bar - previous - 1)
+                previous = bar
+            exps.append(total + dimension - 1 - previous - 1)
+            out.append(tuple(exps))
     return out
 
 
@@ -370,7 +395,7 @@ def sample_points_in_polyhedron(vertices, n: int, seed: Optional[int] = None) ->
     from scipy.spatial import Delaunay
 
     verts = np.asarray(vertices, dtype=float)
-    rng = np.random.default_rng(seed)
+    rng = _rng(seed)
     tri = Delaunay(verts)
     lo, hi = verts.min(0), verts.max(0)
     out = []
@@ -378,78 +403,6 @@ def sample_points_in_polyhedron(vertices, n: int, seed: Optional[int] = None) ->
         batch = rng.uniform(lo, hi, size=(max(4 * n, 1024), 3))
         out.extend(batch[tri.find_simplex(batch) >= 0])
     return np.asarray(out[:n], dtype=float)
-
-
-def evaluate_3d_field(A, vf, point) -> np.ndarray:
-    """Evaluate a 3-D affine vector field at ``point``."""
-    gens = A.S.gens()
-    subs = {gens[i]: float(point[i]) for i in range(3)}
-    if len(gens) > 3:
-        subs[gens[3]] = 1
-    return np.array([float(comp.subs(subs)) for comp in vf[:3]], dtype=float)
-
-
-def evaluate_3d_field_batch(A, vf, points) -> np.ndarray:
-    """Evaluate a 3-D affine vector field at many points."""
-    return np.array([evaluate_3d_field(A, vf, p) for p in np.atleast_2d(points)], dtype=float)
-
-
-def boundary_samples_3d(vertices, per_face: int = 200, seed: Optional[int] = None):
-    """Sample points on each triangular boundary face with outward normals."""
-    from scipy.spatial import ConvexHull
-
-    verts = np.asarray(vertices, dtype=float)
-    hull = ConvexHull(verts)
-    rng = np.random.default_rng(seed)
-    all_p, all_n, all_f = [], [], []
-    for fi, (simp, eq) in enumerate(zip(hull.simplices, hull.equations)):
-        normal = eq[:3] / np.linalg.norm(eq[:3])
-        v0, v1, v2 = verts[simp]
-        r = rng.random((per_face, 2))
-        over = r.sum(1) > 1
-        r[over] = 1 - r[over]
-        pts = (
-            np.outer(1 - r[:, 0] - r[:, 1], v0)
-            + np.outer(r[:, 0], v1)
-            + np.outer(r[:, 1], v2)
-        )
-        all_p.append(pts)
-        all_n.append(np.tile(normal, (per_face, 1)))
-        all_f.append(np.full(per_face, fi))
-    return np.vstack(all_p), np.vstack(all_n), np.concatenate(all_f)
-
-
-def unconstrained_basis(A, degree: int):
-    """Return all polynomial planar vector fields up to ``degree``."""
-    from sage.modules.free_module_element import vector
-
-    v = A.S.gens()[:-1]
-    zero = A.S.zero()
-    basis = []
-    for d in range(degree + 1):
-        for a in range(d + 1):
-            p = (v[0] ** a) * (v[1] ** (d - a))
-            basis.append(vector([p, zero]))
-            basis.append(vector([zero, p]))
-    return basis
-
-
-def unconstrained_basis_3d(A, degree: int):
-    """Return all polynomial 3-D vector fields up to ``degree``."""
-    from sage.modules.free_module_element import vector
-
-    v = A.S.gens()[:-1]
-    zero = A.S.zero()
-    basis = []
-    for d in range(degree + 1):
-        for a in range(d + 1):
-            for b in range(d - a + 1):
-                c = d - a - b
-                p = v[0] ** a * v[1] ** b * v[2] ** c
-                basis.append(vector([p, zero, zero]))
-                basis.append(vector([zero, p, zero]))
-                basis.append(vector([zero, zero, p]))
-    return basis
 
 
 def pv_polyhedron_mesh(vertices):

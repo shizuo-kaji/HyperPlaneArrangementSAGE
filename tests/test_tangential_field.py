@@ -52,3 +52,55 @@ def test_vorticity_divergence():
     div = flow.divergence((0.5, 0.5))
     assert isinstance(vor, float)
     assert isinstance(div, float)
+
+
+class _AnalyticFlow(ConvexPolygonFlow):
+    """A flow whose velocity is a known closed-form field.
+
+    Overriding :meth:`velocity` isolates the central-difference stencils in
+    :meth:`vorticity` and :meth:`divergence` from the vortex simulation, so the
+    derivatives can be checked against exact values.
+    """
+
+    def __init__(self, vertices, field):
+        super().__init__(vertices, n_vortices=1, n_steps=0, seed=0)
+        self._field = field
+
+    def velocity(self, point):
+        return np.asarray(self._field(float(point[0]), float(point[1])), dtype=float)
+
+
+_SQUARE = [(0, 0), (1, 0), (1, 1), (0, 1)]
+
+
+def test_vorticity_matches_a_rigid_rotation():
+    """``u = (-y, x)`` has vorticity ``2`` and divergence ``0`` everywhere.
+
+    The two stencils were previously crossed, which made ``vorticity`` compute
+    ``dv/dy - du/dx`` -- zero for this field.
+    """
+    flow = _AnalyticFlow(_SQUARE, lambda x, y: (-y, x))
+    assert flow.vorticity((0.5, 0.5)) == pytest.approx(2.0, abs=1e-6)
+    assert flow.divergence((0.5, 0.5)) == pytest.approx(0.0, abs=1e-6)
+
+
+def test_divergence_matches_a_pure_source():
+    """``u = (x, y)`` has divergence ``2`` and vorticity ``0`` everywhere."""
+    flow = _AnalyticFlow(_SQUARE, lambda x, y: (x, y))
+    assert flow.divergence((0.5, 0.5)) == pytest.approx(2.0, abs=1e-6)
+    assert flow.vorticity((0.5, 0.5)) == pytest.approx(0.0, abs=1e-6)
+
+
+def test_vorticity_and_divergence_separate_the_two_derivative_pairs():
+    """A shear field distinguishes every entry of the Jacobian.
+
+    ``u = (3y, 5x)`` has ``du/dy = 3`` and ``dv/dx = 5``, hence vorticity ``2``;
+    ``u = (7x, -2y)`` has divergence ``5``.  Crossing the stencils changes both.
+    """
+    shear = _AnalyticFlow(_SQUARE, lambda x, y: (3 * y, 5 * x))
+    assert shear.vorticity((0.4, 0.6)) == pytest.approx(2.0, abs=1e-5)
+    assert shear.divergence((0.4, 0.6)) == pytest.approx(0.0, abs=1e-5)
+
+    stretch = _AnalyticFlow(_SQUARE, lambda x, y: (7 * x, -2 * y))
+    assert stretch.divergence((0.4, 0.6)) == pytest.approx(5.0, abs=1e-5)
+    assert stretch.vorticity((0.4, 0.6)) == pytest.approx(0.0, abs=1e-5)
