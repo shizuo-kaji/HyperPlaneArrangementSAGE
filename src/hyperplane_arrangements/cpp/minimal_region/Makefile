@@ -1,8 +1,8 @@
-CXX := c++
-CXXFLAGS := -std=c++17 -O3 -march=native -DNDEBUG -Wall -Wextra -Wpedantic -pthread
+CXX ?= c++
+CXXFLAGS ?= -O3 -DNDEBUG -Wall -Wextra -Wpedantic
 TARGET := solver
 SRC := solver.cpp
-INPUT ?= example_input.json
+INPUT ?=
 OUTPUT ?=
 
 .PHONY: all run clean
@@ -10,13 +10,16 @@ OUTPUT ?=
 all: $(TARGET)
 
 $(TARGET): $(SRC)
-	$(CXX) $(CXXFLAGS) $< -o $@
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++17 -pthread $< $(LDFLAGS) $(TARGET_ARCH) -o $@
 
 run: $(TARGET)
+ifeq ($(strip $(INPUT)),)
+	$(error make run requires INPUT=path/to/search.json)
+endif
 ifneq ($(strip $(OUTPUT)),)
-	./$(TARGET) $(INPUT) $(OUTPUT)
+	./$(TARGET) "$(INPUT)" "$(OUTPUT)"
 else
-	./$(TARGET) $(INPUT)
+	./$(TARGET) "$(INPUT)"
 endif
 
 clean:

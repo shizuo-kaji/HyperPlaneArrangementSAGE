@@ -8,7 +8,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import numpy as np
 from matplotlib.path import Path
 
-from .field_tools import _rng, sample_random_points_in_polygon
+from .field_tools import _polygon_geometry, _rng, sample_random_points_in_polygon
 
 
 @dataclass
@@ -27,8 +27,8 @@ class ConvexPolygonFlow:
 
     The simulation consists of advecting a handful of Rankine vortices and
     evaluating the induced velocity field with a slip boundary projection. The
-    resulting field is divergence-free (up to numerical projection) and can be
-    sampled at arbitrary interior points for testing fitting algorithms.
+    boundary projection changes the divergence of the raw vortex field.
+    Velocities can be sampled in the interior and on the exterior walls.
 
     INPUT:
 
@@ -63,19 +63,20 @@ class ConvexPolygonFlow:
         r"""
         Initialize the object.
         """
-        verts = np.array(vertices, dtype=float)
-        if verts.shape[0] < 3:
-            raise ValueError("need at least three vertices for a polygon")
-        if np.linalg.det(np.array([[verts[1, 0] - verts[0, 0], verts[2, 0] - verts[0, 0]],
-                                    [verts[1, 1] - verts[0, 1], verts[2, 1] - verts[0, 1]]])) == 0:
-            raise ValueError("polygon vertices must be non-collinear")
+        verts, _, area2 = _polygon_geometry(vertices)
         self.rng = _rng(seed)
-        self.vertices = self._ensure_ccw(verts)
+        self.vertices = verts if area2 > 0 else verts[::-1]
+        if core_radius < 0 or not np.isfinite(core_radius):
+            raise ValueError("core_radius must be finite and nonnegative")
         self.path = Path(self.vertices)
         self.bounds = np.array([self.vertices.min(axis=0), self.vertices.max(axis=0)])
         self.centroid = self.vertices.mean(axis=0)
         self.projection_length = projection_length
         self.edges = self._precompute_edges(self.vertices)
+        self._normals = np.asarray([normal for normal, _, _ in self.edges])
+        self._wall_tol = 16 * np.finfo(float).eps * np.max(np.ptp(verts, axis=0))
+        if any(max(self._signed_distances(p)) > self._wall_tol for p in verts):
+            raise ValueError("vertices must describe a convex polygon in boundary order")
         self.vortices: List[Vortex] = self._seed_vortices(n_vortices, gamma_range, core_radius)
         self._advect_vortices(n_steps=n_steps, dt=dt)
 
@@ -85,38 +86,74 @@ class ConvexPolygonFlow:
     def velocity(self, point: Tuple[float, float]) -> np.ndarray:
         """Return the tangential velocity at ``point``."""
         point_arr = np.array(point, dtype=float)
-        if not self.path.contains_point(point_arr):
+        distances = self._signed_distances(point_arr)
+        if not np.all(distances <= self._wall_tol):
             raise ValueError("point lies outside the polygon")
+        if self._corner_directions(distances) is not None:
+            return np.zeros(2)  # the common tangent space at a corner
+        j = int(np.argmax(distances))
+        normal = self._normals[j]
         value = self._raw_velocity(point_arr)
-        return self._project_to_tangent(point_arr, value)
+        weight = np.exp(min(distances[j], 0.0) / max(self.projection_length, 1e-6))
+        return value - weight * normal.dot(value) * normal
 
-    def _velocity_stencil(self, point: Tuple[float, float], h: float):
-        """Return the four central-difference neighbours ``(x±h, y)``, ``(x, y±h)``.
+    def _signed_distances(self, point):
+        return np.einsum('ij,ij->i', self._normals, point - self.vertices)
 
-        Names follow the *shifted coordinate*: ``at_x_plus`` is the velocity at
-        ``(x + h, y)``, so an ``x``-derivative uses the ``x`` pair and a
-        ``y``-derivative the ``y`` pair.
-        """
-        x, y = point
-        at_x_plus = self.velocity(tuple(self._project_inside(np.array([x + h, y]))))
-        at_x_minus = self.velocity(tuple(self._project_inside(np.array([x - h, y]))))
-        at_y_plus = self.velocity(tuple(self._project_inside(np.array([x, y + h]))))
-        at_y_minus = self.velocity(tuple(self._project_inside(np.array([x, y - h]))))
-        return at_x_plus, at_x_minus, at_y_plus, at_y_minus
+    def _corner_directions(self, distances):
+        active = self._normals[distances >= -self._wall_tol]
+        if len(active) < 2:
+            return None
+        tangent = np.array([active[0, 1], -active[0, 0]])
+        angles = np.abs(active @ tangent)
+        j = int(np.argmax(angles))
+        if angles[j] > 16 * np.finfo(float).eps:
+            return np.array([tangent, [active[j, 1], -active[j, 0]]])
+        return None
+
+    def _velocity_jacobian(self, point, h):
+        """Finite differences along two independent feasible directions."""
+        if not np.isfinite(h) or h <= 0:
+            raise ValueError("h must be finite and positive")
+        point = np.asarray(point, dtype=float)
+        distances = self._signed_distances(point)
+        if not np.all(distances <= self._wall_tol):
+            raise ValueError("point lies outside the polygon")
+        slack = np.maximum(-distances, 0)
+        # Cartesian coordinate lines can miss both sides of an oblique corner.
+        directions = self._corner_directions(distances)
+        if directions is None:
+            directions = np.eye(2)
+
+        derivatives = []
+        for direction in directions:
+            slope = self._normals @ direction
+            # Roundoff in an edge's own normal/tangent dot product is zero.
+            axis_tol = 16 * np.finfo(float).eps
+            plus, minus = slope > axis_tol, slope < -axis_tol
+            forward = np.min(slack[plus] / slope[plus])
+            backward = np.min(-slack[minus] / slope[minus])
+            if min(forward, backward) >= h:
+                diff = self.velocity(point + h * direction) - self.velocity(point - h * direction)
+                deriv = diff / (2 * h)
+            else:
+                step = min(h, max(forward, backward) / 2)
+                if backward > forward:
+                    step = -step
+                shift = step * direction
+                deriv = (-3 * self.velocity(point) + 4 * self.velocity(point + shift)
+                         - self.velocity(point + 2 * shift)) / (2 * step)
+            derivatives.append(deriv)
+        return np.linalg.solve(directions, derivatives)
 
     def vorticity(self, point: Tuple[float, float], h: float = 1e-4) -> float:
-        """Return the scalar vorticity ``∂v/∂x - ∂u/∂y`` via central differences."""
-        at_x_plus, at_x_minus, at_y_plus, at_y_minus = self._velocity_stencil(point, h)
-        dv_dx = (at_x_plus[1] - at_x_minus[1]) / (2 * h)
-        du_dy = (at_y_plus[0] - at_y_minus[0]) / (2 * h)
-        return dv_dx - du_dy
+        """Scalar vorticity ∂v/∂x - ∂u/∂y, using interior stencils near walls."""
+        jac = self._velocity_jacobian(point, h)
+        return float(jac[0, 1] - jac[1, 0])
 
     def divergence(self, point: Tuple[float, float], h: float = 1e-4) -> float:
-        """Return ``∂u/∂x + ∂v/∂y`` evaluated numerically."""
-        at_x_plus, at_x_minus, at_y_plus, at_y_minus = self._velocity_stencil(point, h)
-        du_dx = (at_x_plus[0] - at_x_minus[0]) / (2 * h)
-        dv_dy = (at_y_plus[1] - at_y_minus[1]) / (2 * h)
-        return du_dx + dv_dy
+        """Divergence ∂u/∂x + ∂v/∂y, using interior stencils near walls."""
+        return float(np.trace(self._velocity_jacobian(point, h)))
 
     def sample_random_points(self, n: int) -> np.ndarray:
         """Sample ``n`` points uniformly inside the polygon via rejection."""
@@ -170,18 +207,6 @@ class ConvexPolygonFlow:
     # geometry helpers
     # ------------------------------------------------------------------
     @staticmethod
-    def _ensure_ccw(verts: np.ndarray) -> np.ndarray:
-        r"""
-        Internal helper method `_ensure_ccw`.
-        """
-        area = 0.5 * np.sum(
-            verts[:, 0] * np.roll(verts[:, 1], -1) - verts[:, 1] * np.roll(verts[:, 0], -1)
-        )
-        if area < 0:
-            verts = np.flipud(verts)
-        return verts
-
-    @staticmethod
     def _precompute_edges(verts: np.ndarray) -> List[Tuple[np.ndarray, float, np.ndarray]]:
         r"""
         Internal helper method `_precompute_edges`.
@@ -200,15 +225,6 @@ class ConvexPolygonFlow:
             c = -normal.dot(p1)
             edges.append((normal, c, tangent))
         return edges
-
-    def _closest_edge(self, point: np.ndarray) -> Tuple[float, np.ndarray, np.ndarray]:
-        r"""
-        Internal helper method `_closest_edge`.
-        """
-        distances = [normal.dot(point) + c for normal, c, _ in self.edges]
-        idx = int(np.argmin(np.abs(distances)))
-        normal, _, tangent = self.edges[idx]
-        return abs(distances[idx]), normal, tangent
 
     def _project_inside(self, point: np.ndarray) -> np.ndarray:
         r"""
@@ -243,27 +259,10 @@ class ConvexPolygonFlow:
         Internal helper method `_rankine_velocity`.
         """
         delta = point - vort.center
-        r = np.linalg.norm(delta)
-        if r < 1e-8:
-            delta = np.array([1e-8, 0.0])
-            r = 1e-8
-        if r <= vort.core_radius:
-            vel_theta = vort.gamma * r / (2 * np.pi * vort.core_radius**2)
-        else:
-            vel_theta = vort.gamma / (2 * np.pi * r)
-        tangential = np.array([-delta[1], delta[0]]) / r
-        return vel_theta * tangential
-
-    def _project_to_tangent(self, point: np.ndarray, velocity: np.ndarray) -> np.ndarray:
-        r"""
-        Internal helper method `_project_to_tangent`.
-        """
-        distance, normal, tangent = self._closest_edge(point)
-        if distance <= 0:
-            return velocity - np.dot(velocity, normal) * normal
-        weight = np.exp(-distance / max(self.projection_length, 1e-6))
-        v_tan = velocity - np.dot(velocity, normal) * normal
-        return weight * v_tan + (1 - weight) * velocity
+        denominator = max(float(delta @ delta), vort.core_radius ** 2)
+        if denominator == 0:
+            return np.zeros(2)
+        return (vort.gamma / (2 * np.pi * denominator)) * np.array([-delta[1], delta[0]])
 
 
 __all__ = ['ConvexPolygonFlow', 'Vortex']

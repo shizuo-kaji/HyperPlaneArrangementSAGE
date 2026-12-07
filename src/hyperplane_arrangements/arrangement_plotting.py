@@ -9,11 +9,15 @@ from typing import Iterable, Sequence, Tuple
 def segment_from_row(row, xlim: Tuple[float, float], ylim: Tuple[float, float]):
     """Return the visible segment of an affine line row ``a*x + b*y + c = 0``."""
     a, b, c = [float(x) for x in row]
+    xlim = tuple(map(float, xlim))
+    ylim = tuple(map(float, ylim))
     eps = 1e-9
     points = []
 
-    if abs(a) < eps and abs(b) < eps:
+    scale = max(abs(a), abs(b))
+    if scale == 0:
         return None
+    a, b, c = a / scale, b / scale, c / scale
 
     for x in xlim:
         if abs(b) >= eps:
@@ -42,14 +46,12 @@ def segment_from_row(row, xlim: Tuple[float, float], ylim: Tuple[float, float]):
 
 def affine_intersection(row1, row2):
     """Return the intersection of two affine line rows, or ``None`` if parallel."""
-    from sage.all import QQ, matrix, vector
-
-    system = matrix(QQ, [[row1[0], row1[1]], [row2[0], row2[1]]])
-    if system.det() == 0:
+    a, b, c = row1
+    u, v, w = row2
+    det = a * v - b * u
+    if not det:
         return None
-    rhs = vector(QQ, [-row1[2], -row2[2]])
-    sol = system.solve_right(rhs)
-    return float(sol[0]), float(sol[1])
+    return float((b * w - c * v) / det), float((c * u - a * w) / det)
 
 
 def hyperplanes_through_flat(A, indices: Sequence[int]):
@@ -75,17 +77,14 @@ def constructive_points(A, subset_indices: Iterable[int]):
         )
     points = []
     seen = set()
-    for flat in combinations(sorted(subset_indices), A.n - 1):
+    for flat in combinations(sorted(set(subset_indices)), A.n - 1):
         carriers = hyperplanes_through_flat(A, flat)
-        if len(carriers) <= len(flat):
+        if len(carriers) <= len(flat) or carriers in seen:
             continue
+        seen.add(carriers)
         point = affine_intersection(A.mat[flat[0]], A.mat[flat[1]])
-        if point is None:
-            continue
-        rounded = (round(point[0], 8), round(point[1], 8))
-        if rounded not in seen:
+        if point is not None:
             points.append((point, flat, carriers))
-            seen.add(rounded)
     return points
 
 
@@ -106,7 +105,7 @@ def plot_constructive_state(
         )
 
     subset_indices = tuple(sorted(subset_indices))
-    closure_indices = set(A.constructive_closure_indices(subset_indices))
+    closure_indices = set(A.constructive_closure(subset_indices))
     subset_set = set(subset_indices)
     added = closure_indices - subset_set
 
@@ -154,3 +153,103 @@ def plot_constructive_state(
         Line2D([0], [0], marker="o", color="black", lw=0, label="constructive point"),
     ]
     ax.legend(handles=legend_handles, loc="upper left", fontsize=9)
+
+
+def plot_solution(sol, margin: float = 1.0, title: str | None = None, *, ax=None):
+    """Draw a planar chamber solution on a Matplotlib axis and return the axis."""
+    from matplotlib import pyplot as plt
+    from .chambers import line_intersection
+
+    if margin <= 0:
+        raise ValueError("margin must be positive")
+    if ax is None:
+        _, ax = plt.subplots(figsize=(7, 7))
+    lines = [(normal, c) for normal, offsets in zip(sol.normals, sol.offsets_by_dir)
+             for c in offsets]
+    points = []
+    for (u, c), (v, f) in combinations(lines, 2):
+        point = line_intersection(u, c, v, f)
+        if point is not None:
+            points.append(point)
+    if not points:
+        # Parallel families have no crossing; use their projections of the origin.
+        points = [(a*c/(a*a + b*b), b*c/(a*a + b*b)) for (a, b), c in lines] or [(0, 0)]
+    xs, ys = zip(*points)
+    xlim = (float(min(xs)) - margin, float(max(xs)) + margin)
+    ylim = (float(min(ys)) - margin, float(max(ys)) + margin)
+    for (a, b), c in lines:
+        segment = segment_from_row((a, b, -c), xlim, ylim)
+        if segment is not None:
+            ax.plot(*zip(*segment), alpha=0.7)
+    ax.set(xlim=xlim, ylim=ylim, title=title or f"Chambers = {sol.regions}", aspect="equal")
+    ax.grid(True, linestyle=":", alpha=0.3)
+    return ax
+
+
+def plot_arrangement(arrangement, field=None, *, xlim=None, ylim=None, observations=None,
+                     ax=None, levels=0, quiver=True, cmap='coolwarm', nx=30, ny=30,
+                     scale=None, legend=True, offset=5):
+    """Draw a central planar arrangement or the t=1 chart of a three-dimensional cone."""
+    import numpy as np
+    from sage.misc.latex import latex
+    from .field_tools import coefficient_table, evaluate_terms, evaluate_planar_field_batch
+    from .vector_field import VectorField
+
+    if arrangement.n not in (2, 3):
+        raise ValueError('plot_arrangement requires ambient dimension two or three')
+    if ax is None:
+        from matplotlib import pyplot as plt
+        _, ax = plt.subplots()
+    xlim = (-1, 1) if xlim is None else tuple(map(float, xlim))
+    ylim = (-1, 1) if ylim is None else tuple(map(float, ylim))
+    ax.set_xlim(xlim)
+    ax.set_ylim(ylim)
+    labels = [latex(form) for form in arrangement.linear_forms()]
+    for row, label in zip(arrangement.mat.rows(), labels):
+        coefficients = list(row) + ([0] if arrangement.n == 2 else [])
+        segment = segment_from_row(coefficients, xlim, ylim)
+        if segment is None:
+            continue
+        ax.plot(*zip(*segment), label=f'${label}$')
+        if legend:
+            ax.annotate(f'${label}$', segment[1], xytext=(-offset, -1.5*offset),
+                        textcoords='offset points')
+
+    def grid(width, height):
+        x, y = np.meshgrid(np.linspace(*xlim, width), np.linspace(*ylim, height))
+        return x, y, np.column_stack((x.ravel(), y.ravel()))
+
+    if levels > 0:
+        x, y, points = grid(max(nx, 100), max(ny, 100))
+        values = evaluate_terms(coefficient_table(arrangement.Q, 2), points)
+        ax.contour(x, y, values.reshape(x.shape), levels=levels)
+
+    if observations:
+        points = np.asarray(list(observations), dtype=float)
+        vectors = np.asarray(list(observations.values()), dtype=float)
+        ax.quiver(*points[:, :2].T, *vectors[:, :2].T, color='r')
+        zeros = points[(vectors**2).sum(axis=1) < 1e-10]
+        ax.scatter(*zeros[:, :2].T, marker='*', c='r')
+
+    if field is not None:
+        field = field if isinstance(field, VectorField) else VectorField(field, arrangement.S)
+        if len(field) == 3:
+            field = field.dehomogenize()
+        x, y, points = grid(nx, ny)
+        velocities = evaluate_planar_field_batch(arrangement, field, points)
+        vx, vy = velocities.T.reshape(2, *x.shape)
+        speed = np.hypot(vx, vy)
+        if quiver:
+            if scale is None and not np.any(speed):
+                scale = 1
+            ax.quiver(x, y, vx, vy, speed, cmap=cmap, scale=scale)
+        else:
+            ax.streamplot(x, y, vx, vy, color=speed, linewidth=2, cmap=cmap, density=(0.5, 1.0))
+        title = latex(field.v)
+        if legend and len(title) < 80:
+            ax.set_title(f'${title}$')
+    elif legend and labels:
+        ax.set_title('$' + ''.join(f'({label})' for label in labels) + '$')
+    ax.set_aspect('equal')
+    ax.axis('off')
+    return ax

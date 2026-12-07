@@ -85,3 +85,54 @@ def test_samplers_accept_sage_integer_seeds():
     # the coercion must not change the stream
     same = ft.sample_random_points_in_polygon(vertices, 5, seed=4321)
     assert np.allclose(pts, same)
+
+
+def test_clockwise_closed_boundary_uses_outward_normals():
+    square = [(0, 0), (0, 1), (1, 1), (1, 0), (0, 0)]
+    points, normals, arclength = boundary_samples(square, samples_per_edge=2)
+    assert points.shape == (8, 2) and arclength.shape == (8,)
+    assert np.allclose(np.sum((points - 0.5) * normals, axis=1), 0.5)
+    assert np.allclose(arclength, np.arange(8) / 8)
+
+
+def test_planar_polynomial_batch_specializes_the_chart_and_handles_empty_input():
+    from types import SimpleNamespace
+    from sage.all import PolynomialRing, QQ
+
+    S = PolynomialRing(QQ, names=('x', 'y', 't'))
+    x, y, t = S.gens()
+    A = SimpleNamespace(S=S)
+    vf = [x*y*t**2 + 2*x, x**2*t + y*t]
+    points = np.array([[0.3, -0.5], [1.5, 0.7], [-1., 2.]])
+    assert np.allclose(ft.evaluate_planar_field_batch(A, vf, points),
+                       [ft.evaluate_planar_field(A, vf, pt) for pt in points])
+    assert np.allclose(ft.evaluate_planar_vorticity_batch(A, vf, points), points[:, 0])
+    assert ft.evaluate_planar_field_batch(A, vf, []).shape == (0, 2)
+    assert ft.evaluate_planar_vorticity_batch(A, vf, []).shape == (0,)
+
+
+def test_empty_grid_and_zero_samples_keep_their_spatial_shape():
+    def fail(points):
+        raise AssertionError("empty grid must not invoke the evaluator")
+    mask = np.zeros((3, 2), dtype=bool)
+    vx, vy, speed = field_on_grid(fail, [0, 1], [0, 1, 2], mask)
+    assert all(np.isnan(a).all() for a in (vx, vy, speed))
+    assert np.isnan(ft.vorticity_on_grid(fail, [0, 1], [0, 1, 2], mask)).all()
+    assert sample_random_points_in_polygon([(0, 0), (1, 0), (0, 1)], 0).shape == (0, 2)
+    assert ft.sample_points_in_polyhedron(np.vstack([np.eye(3), np.zeros(3)]), 0).shape == (0, 3)
+
+
+def test_rk4_trajectories_follow_a_rotation_and_stop_on_request():
+    def rotation(p):
+        return np.column_stack((-p[:, 1], p[:, 0]))
+
+    seeds = np.array([[1.0, 0.0], [0.0, 0.5]])
+    tracks = ft.rk4_trajectories(rotation, seeds, 2 * np.pi, 2 * np.pi / 400)
+    assert tracks.shape == (2, 401, 2)
+    assert np.allclose(tracks[:, 0], seeds) and np.allclose(tracks[:, -1], seeds, atol=1e-8)
+    assert np.allclose(np.linalg.norm(tracks, axis=2), [[1.0], [0.5]], atol=1e-8)
+    assert np.allclose(seeds, [[1.0, 0.0], [0.0, 0.5]])
+
+    stopped = ft.rk4_trajectories(lambda p: np.ones_like(p), np.zeros((1, 2)), 1.0, 0.1,
+                                  stop=lambda p: p[:, 0] >= 0.35)
+    assert np.allclose(stopped[0, -1], [0.4, 0.4])

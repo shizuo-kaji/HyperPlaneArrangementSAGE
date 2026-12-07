@@ -1,0 +1,1 @@
+{"normals": [[1, 0], [0, 1], [1, 1], [1, -1]], "max_counts": [7, 2, 7, 2], "threads": 28, "progress": true, "dedup": "hash", "split_depth": 0}

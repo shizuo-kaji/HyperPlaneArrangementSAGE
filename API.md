@@ -1,328 +1,147 @@
-# API Reference and Migration Notes
+# Package API
 
-This document records the object-oriented API of `hyperplane_arrangements`, and
-the mapping from the legacy top-level shim functions that preceded it. The
-migration was made to improve clarity, maintainability and consistency.
+## Central arrangements
 
-## 1. Imports
+`HyperplaneArrangement(rows)` takes one nonzero normal per hyperplane. Projectively equal rows describe the same wall and must be supplied only once. Use `multiplicity` for a multi-arrangement. `from_polynomial` accepts a product of homogeneous linear factors over a field, retaining the variable names and the factor multiplicities.
 
-The wildcard imports and `__all__` hacks were removed from
-`hyperplane_arrangements/__init__.py`.
-
-**Old way**:
 ```python
-from hyperplane_arrangements.arrangement import *
+from sage.all import PolynomialRing, QQ
+from hyperplane_arrangements import HyperplaneArrangement
+
+R = PolynomialRing(QQ, 'x,y')
+x, y = R.gens()
+A = HyperplaneArrangement.from_polynomial(x*y*(x+y))
+assert A.degrees() == [1, 2]
+assert A.characteristic_polynomial()(-1) == A.n_regions() == 6
+assert A.intersection_lattice().top() == (0, 1, 2)
 ```
 
-**New way**:
+| Operation | Result |
+| --- | --- |
+| `A.flat_closure(indices)` | Codimension and sorted original row indices of the hyperplanes containing the intersection. |
+| `A.intersection_lattice()` | Sage poset ordered by inclusion of these tuples. The empty tuple represents the ambient space. |
+| `A.characteristic_polynomial()`, `A.n_regions()` | Characteristic polynomial in ambient dimension and real chamber count by Zaslavsky's formula. |
+| `A.constructive_closure(indices, k=2)`, `A.minimal_constructive_subset(k=2)` | Original row indices of the closure or of a smallest generating set. Here `k=2` selects rank-two flats. |
+| `A.s_invariant(k=2)`, `A.subarrangement(indices)` | Size of a smallest generating set, or the arrangement on the selected rows with their original coordinates and multiplicities. |
+| `A.minimal_generators()`, `A.compute_multi_minimal_generators()` | Generators of the ordinary or weighted logarithmic derivation module. |
+| `A.restriction(i)`, `A.deletion(i)`, `A.localisation(indices)` | Restricted, deleted or localized arrangement. |
+| `A.to_sage()` | Native Sage arrangement, including `regions()`, `matroid()` and `is_essential()`. |
+
+Presets such as `library.type_B(4)`, `library.shi(3)` and `library.ziegler_pair()` live in `hyperplane_arrangements.library`. For deletion surveys, import `deletion_survey` and `format_deletion_survey` from `hyperplane_arrangements.deletions`. For a planar drawing, use `plot_arrangement(A, ...)` in `hyperplane_arrangements.arrangement_plotting`.
+
+### Saito criteria
+
+`A.saito(G)` constructs a criterion for a list of rows in the ordinary logarithmic module $D(\mathcal A)$. Row indices in the output follow the supplied order. Omitting `G` uses the package's generating list. The criteria in Chu and Kaji's *A Saito-type generation criterion for logarithmic derivations* also apply to the following targets.
+
+| Constructor | Target and normalising divisor |
+| --- | --- |
+| `A.saito(G, weighted=True)` | Prescribed orders $m_H$ from the arrangement. Each row must send $\alpha_H$ into $(\alpha_H^{m_H})$. The divisor is $\prod_H\alpha_H^{m_H}$. Order zero omits that condition. |
+| `SaitoCriterion.from_hypersurface(f, G)` | Derivations sending $f$ into $(f)$, with divisor $f$. The polynomial must be reduced with a nonzero differential on every irreducible factor. The implementation checks this in the input characteristic. |
+| `SaitoCriterion.from_module(H, G)` | The full-rank reflexive module spanned by the rows of the target matrix `H` over a polynomial ring over a field. The constructor checks the hypotheses and uses the gcd of the maximal minors of `H`. The rank can differ from the number of variables. |
+
+With $r+1$ candidates in a target of rank $r$, generation is equivalent to the normalised minor ideal being the unit ideal or having height at least three. This test has no projective-dimension hypothesis. For a homogeneous list with proper ideal of height at least three, the list is minimal and the signed cofactors give its unique relation up to a nonzero scalar. Its degree is $\sum_i d_i-\deg q_M$. In the homogeneous unit-ideal case the report identifies a basis sublist.
+
 ```python
-from hyperplane_arrangements import (
-    HyperplaneArrangement,
-    VectorField,
-    VectorFieldModule,
-    ConvexPolyhedralDomain,
-    InterpolationData,
-    FitReport,
-    PolyhedralComplex,
-    PiecewiseField,
-    l_shape,
-    ConvexPolygonFlow,
-    Vortex,
-    GreedyCutAllSolver,
-    CppGreedyCutAllSolver,
-    Solution,
-    library,
-)
+from hyperplane_arrangements import library
+
+A, candidates = library.four_generic_planes()
+criterion = A.saito(candidates)
+report = criterion.check_generalized_saito()
+assert report['generates'] and report['minimal']
+assert report['height'] == 3 and report['relation_degree'] == 3
+assert report['common_divisor_mod'] == 1
+assert sum(c * row for c, row in zip(report['coefficients'], criterion.matrix.rows())) == 0
 ```
 
-**Note**: the alias `HyperPlaneArr` was removed. Always use
-`HyperplaneArrangement`.
+For $r+s$ candidates with $s\ge2$, a proper ideal of height at least three can occur even when the list fails to generate. Supply $s-1$ relations as rows of `B` to `partial_relation_certificate(B)`. It verifies the relations and tests both the normalised minor ideal and the ideal of maximal minors of `B`. A successful certificate proves generation and freeness of the syzygy module. A failed test on one particular `B` can leave generation open. Use `complete=True` to construct the missing relation. For two extra candidates, such a certificate exists for every generating list.
 
-Importing the package pulls in `sage.all`, so it requires a Sage environment.
-The two pure-Python subsystems (`minimal_region`, `minimal_region_nd`) are
-deliberately *not* re-exported from `__init__`, so they can be loaded directly
-from their module files without Sage — see `tests/test_minimal_region.py` for
-the `importlib` pattern.
+| Operation on `criterion` | Result |
+| --- | --- |
+| `scaled_minors()`, `cofactors()` | Normalised maximal minors keyed by retained row tuples, or signed minors in omitted-row order when there is one extra row. |
+| `scaled_minor_ideal()`, `scaled_minor_ideal_height()` | The normalised ideal and its height. The package uses $+\infty$ for the unit ideal. |
+| `same_reflexive_hull()`, `determinantal_divisor()` | Whether the span has the target's reflexive hull, and the span's determinantal divisor. The target's divisor is `criterion.divisor`. |
+| `primitive_relation()` | For a full-rank list with one extra row, the signed cofactors divided by their common factor, including when the list fails to generate. |
+| `unified_saito_diagnostic(verify=False)` | `generates_by_minors` reports `True`, `False`, or `None` when longer-list minors leave the question open. |
+| `generates()`, `generation_defect()` | An independent module comparison, or the Krull dimension and vector-space dimension of the quotient by the candidate span. The zero quotient yields `dimension=-1`, `vdim=0`. |
+| `syzygy_matrix()`, `fitting_ideal(j)` | Relations among the selected generators and the corresponding Fitting ideal. |
+| `scaled_minor_components()`, `failure_locus_bounds()` | Minimal primes of the candidate ideal, or lower and upper bounds on the support of the quotient. The lower bound is exact for $r+1$ rows. For longer lists, `check_candidate_pd=True` also tests whether the candidate span has projective dimension at most one. |
+| `nonfree_locus()`, `local_height_pd_report()` | For a generating list, the nonfree components of the target and their local height–projective dimension comparisons. |
 
-## 2. Arrangement Methods
+[Worked examples from the paper](notebooks/arrangements/saito_criterion.ipynb#scaled-minors)
 
-Top-level functions that operated on `HyperplaneArrangement` objects became
-methods of the class.
+## Affine arrangements and chamber searches
 
-| Old Shim Function | New OOP Method |
-| :--- | :--- |
-| `list_ntf2(i, A)` | `A.list_ntf2(i)` |
-| `compute_basis(mat, k0)` | `A.compute_basis(k0)` |
-| `compute_basis_linear(mat, ...)` | `A.compute_basis_linear(...)` |
-| `compute_basis_syzygy(mat, ...)` | `A.compute_basis_syzygy(...)` |
-| `constructive_closure(A, subset)` | `A.constructive_closure(subset)` |
-| `minimal_constructive_subset(A)` | `A.minimal_constructive_subset()` |
-| `s_invariant(A)` or `s(A)` | `A.s_invariant()` |
-| `intersection_lattice(A)` | `A.intersection_lattice()` |
-| — | `A.flat_closure(indices)` — `(rank, carriers)`: the codimension of the flat cut out by `indices` and every hyperplane containing it; the one routine behind `intersection_lattice`, the constructive closure and `arrangement_plotting.hyperplanes_through_flat` |
-| `given_min_error(A, P, e0)` | `A.fit_given_min_error(P, e0)` |
-| `A.minimal_generators()[1:]` | `A.tangential_generators()` — the Euler field is always first, and this keeps that assumption in one place |
-
-### Deletion surveys
-
-The minus-one / minus-two sweeps that the notebooks used to write out by hand
-are now one API:
-
-| Method | Returns |
-| :--- | :--- |
-| `A.projective_dimension()` | `pd_S D(A)` (`0` = free, `1` = plus-one generated) |
-| `A.freeness_class()` | `'free'`, `'SPOG'`, or `'pd=k'` |
-| `A.deletion_survey(indices=None, pairs=True, skip_free=True, extended=False)` | a list of records, one per hyperplane, each with its deletion, its restriction, and the pair deletions |
-| `A.format_deletion_survey(records, extended=False)` | those records as text |
-| `A.print_deletion_survey(...)` | prints and returns the records |
-| `A.list_ntf2(i)` | unchanged; now a thin wrapper over `deletion_survey` |
-
-`extended=True` additionally records, per pair, the localisation `A_{ij}` and
-the iterated restrictions `A_i^j`, `A_j^i` with their multi-arrangement degrees.
-It is markedly slower, hence opt-in.
-
-## 2b. Shared example arrangements and notebook setup
-
-Two modules exist so that notebooks stop re-typing the same code.
-
-`hyperplane_arrangements.library` — besides the classical families (`braid`,
-`type_B`, `type_D`, `exceptional_coxeter`, `shi`, `catalan`, `linial`, `ish`) it
-carries the named examples that recur in the notebooks and papers:
-
-| Constructor | `p` | rank | degrees | note |
-| :--- | ---: | ---: | :--- | :--- |
-| `boolean(n)` | `n` | `n` | `[1, …, 1]` | free |
-| `boolean_plus_diagonal(n=3)` | 4 | 3 | `[1, 2, 2, 2]` | smallest SPOG example |
-| `spog_rank3()` | 5 | 3 | `[1, 2, 3, 3]` | SPOG, `pd = 1` |
-| `pog_not_spog()` | 7 | 3 | `[1, 4, 4, 4]` | plus-one generated, **not** SPOG |
-| `pd1_rank2_syzygies()` | 7 | 3 | `[1, 4, 4, 5, 5]` | `pd = 1`, rank-2 syzygies |
-| `ntf_dim4()` | 10 | 4 | `[1, 3, 3, 3]` | free; its 2-deletions are the NTF examples |
-| `ntf_dim4_variant()` | 10 | 4 | `[1, 3, 3, 3]` | second instance |
-| `braid_extended_dim4()` | 12 | 4 | `[1, 3, 4, 4]` | free |
-| `ziegler_pair()` | 9, 9 | 3 | `[1, 6, 6, 6, 6, 6, 6]`, `[1, 5, 6, 6, 6]` | returns `(A, B)`: same lattice; the triple points of `B` lie on a conic |
-| `edelman_reiner()` | 21 | 5 | — | counter-example to Orlik's conjecture (slow) |
-
-`hyperplane_arrangements.notebook` — the shared prelude:
+Supply one row `a` per direction and its offsets `c` in the equation `a·x=c`. The counter accepts rational inputs and counts each geometric hyperplane once. `chamber_count` selects the planar intersection algorithm or the higher-dimensional Möbius algorithm from the input dimension.
 
 ```python
-from hyperplane_arrangements.notebook import setup, repo_root
-show = setup()          # checks the kernel, returns a VS Code-friendly show()
+from hyperplane_arrangements.chambers import build_flats, chamber_count, mobius_region_count
+from hyperplane_arrangements.minimal_region_nd import search_offset_pool
+
+normals = [(1, 0), (0, 1), (1, -2)]
+offsets = [(2,), (0, 1), (0, 2)]
+assert chamber_count(normals, offsets) == 12
+assert mobius_region_count(build_flats(normals, offsets), ell=2) == 12
+best, = search_offset_pool(normals, [1, 2, 2], pool=[0, 1, 2])
+assert best.regions == chamber_count(best.normals, best.offsets_by_dir) == 12
 ```
 
-## 3. `VectorFieldModule` Methods
+- `minimal_region.GreedyCutAllSolver` and `CppGreedyCutAllSolver` explore legal placements of planar lines. `solve_all()` returns the best configuration found for each reached multiplicity tuple. Read the direction order from `solution.normals`. Both solvers use the `chamber_io` JSON format. Each entry stores the representative configuration in `offsets_by_dir` and any additional tied configurations in `alternatives`.
+- `minimal_region_nd.search_offset_pool` checks all multiplicity-compatible assignments over the specified finite pool. Set `all_minimizers=True` for every minimizing witness. Restricting a direction to include zero (`pin_origin=True`) can change the optimum. In the example above the restricted minimum is 13.
+- `minimal_region_nd.solve_minimal_nd` searches legal placements using affine flats. The directions must span the ambient space. In dimensions three and higher its realized configuration supplies an upper bound on the unrestricted minimum.
+- `HyperplaneArrangement.cone(normals, offsets)` gives the central cone. The last variable is `t` and row zero is `t=0`, followed by the distinct rows `(a,-c)`. The cone has twice as many real chambers. `A.search_restriction(hyperplane=0)` returns the realized `solution`, its `cone`, and `matches_input` comparing the chamber counts.
+- `affine.to_sage_affine(normals, offsets)` builds the native affine arrangement. `affine.yoshinaga_multi_bound(normals, offsets)` computes the planar bound from the Sage multirestriction exponents.
 
-Functions that operated on modules of vector fields (lists of generators) are
-now methods of `VectorFieldModule`.
+## Field reconstruction
 
-| Old Shim Function | New OOP Method |
-| :--- | :--- |
-| `degreeseq(MG)` | `MG.degrees()` |
-| `is_independent(MG)` | `MG.is_independent()` |
-| `check_saito_criterion(MG)` | `MG.check_saito_criterion()` |
-| `vector_basis(MG)` | `MG.vector_basis()` |
-| `vector_flatten_coefficients(MG, Sk_dic, n)` | `MG.flatten_coefficients(Sk_dic, n)` |
-| `graded_component(MG, deg)` | `MG.graded_component(deg)` |
-| `generators_by_degree(MG)` | `MG.generators_by_degree()` |
-| `minimal_generating_set(MG)` | `MG.minimal_generating_set()` |
-| `image_lambda(MG, n)` | `MG.image_lambda(n)` |
-| `div_free(MG)` | `MG.divergence_free()` |
-| `rot_free(MG)` | `MG.rotation_free()` (alias: `MG.curl_free()`) |
-| `harmonic(MG)` | `MG.harmonic()` |
-| `dehomogenise(A, MG)` | `MG.dehomogenize()` **(note the spelling change to 'z')** |
-| `affine_basis(A, MG)` | `MG.affine_basis()` |
-| `fit_vf(A, Obs, MG)` | `MG.fit(A, Obs)` |
-| `fit_vorticity(A, Obs, MG)` | `MG.fit_vorticity(A, Obs)` |
-
-Notes:
-
-- `degrees()` returns the **sorted** degree sequence, which need not line up
-  with the order of `MG.gens`. Read a single generator's degree from the
-  generator itself.
-- `image_lambda(n)` requires all generators to be homogeneous of the same
-  degree, and raises `ValueError` otherwise. Split a mixed module with
-  `generators_by_degree()` first.
-- `harmonic()` reads the number of components off the generators, so it works
-  both on the homogeneous generators of `D(A)` (`ell + 1` components) and on an
-  `affine_basis()` (`ell` components).
-
-## 3b. `ConvexPolyhedralDomain` — the affine reconstruction API
-
-`HyperplaneArrangement` is about a *central* arrangement; the vector-field
-reconstruction work is about an affine convex polyhedron
-`P = {x : h_i(x) <= 0}` and the tangential fields on it. That translation —
-homogenise, adjoin `x_0 = 0`, work in `D(Q)`, project back along the Euler field
-— used to be spelled out cell by cell in the notebooks. It now lives in
-`ConvexPolyhedralDomain`, which owns the cone internally (`.arrangement`).
+`ConvexPolyhedralDomain` accepts facet inequalities `a·x+b ≤ 0` in row order `(a,b)`. Explicit inequalities retain their input order. When using `from_vertices`, facet indices follow the inequality order of Sage's exact convex hull. Use `whole_space(d)` for the unconstrained model. `PolyhedralComplex` accepts face-to-face convex cells. Tangency applies to exterior facets, including the boundaries of holes. Across shared faces, `smoothness=r` matches derivatives through order `r`.
 
 ```python
+from fractions import Fraction as F
+from hyperplane_arrangements import ConvexPolyhedralDomain, l_shape
+
 P = ConvexPolyhedralDomain.from_vertices([(0, 0), (-1, 0), (0, -1)])
-P.dimension_of_model(3)                 # 8
-report = P.fit(data, k=3)               # exact rank A, rank [A|b], residual
+assert P.dimension(3) == 8 and P.cross_check(3)
+
+X = l_shape()
+data = [((1, F(1, 2)), (1, 0)), ((F(1, 2), 1), (0, -1))]
+report = X.fit(data, k=3, method='syzygy')
+assert report.dimension == 18 and report.interpolates
+velocities = report.field.evaluate([p for p, u in data])
 ```
 
-| Was written in a notebook as | Now |
-| :--- | :--- |
-| `A = HyperplaneArrangement(vertices=...)`, then `A.minimal_generators()[1:].graded_component(k).affine_basis()` | `P.tangential_basis(k)` |
-| `A.vf_dimension(k)` | `P.dimension_of_model(k)`, or `method='resolution'` for the alternating sum |
-| — (no equivalent) | `P.boundary_matrix(k)`, the facet-restriction matrix `B_k`; `tangential_basis(k, method='restriction')` takes its kernel |
-| — | `P.cross_check(k)` — asserts the restriction and syzygy routes agree, and that every basis field passes the exact divisibility test |
-| `MG.fit(A, Obs)` (residual only) | `P.fit(Obs, k)` → a `FitReport` carrying `dimension`, `rank`, `augmented_rank`, `interpolates`, `unique`, `residual` |
-| — | `P.fit_table(data, [(k, n), ...])` — one row per scenario |
-| — | `P.tangent_space(x)`, `P.is_compatible(data)`, `P.residual_floor(data)` |
-| — | `P.lagrange_interpolant(data)` and `P.interpolation_degree_bound(data)` |
-| `MG.divergence_free().vector_basis()` etc. | `P.constrained_basis(k, name)` with `name` one of `'tangential'`, `'divergence-free'`, `'curl-free'`, `'harmonic'` |
-| — | `P.stream_function_basis(k)` — the planar divergence-free space built directly as `grad^perp(B p)`, dimension `binom(k+3-m, 2)` |
-| — | `P.curl_free_kernel_field()` — `grad(B^2)`, nonzero, curl-free, tangential and zero on the boundary, so invisible to any vorticity objective from degree `2m-1` on |
-| ad-hoc `sum(field(p) * normal)` loops | `P.boundary_leakage(field)`, `P.is_tangential(field)`, `P.tangency_defect(field)` |
+| Operation | Result |
+| --- | --- |
+| `basis(k, method='restriction', constraint=None)` | Trial fields of degree at most `k`. Use `method='syzygy'` for the independent graded construction. Constraints include `'divergence-free'`, `'curl-free'` (planar), `'harmonic'`, and a linear differential operator. |
+| `fit(data, k, vorticity=...)` | `FitReport` with `field`, `residual`, `dimension`, `rank`, `augmented_rank` and `exact`. Vorticity observations use the planar curl. |
+| `fit_to_tolerance(data, tolerance)` | FitReport at the first degree meeting the velocity SSE tolerance. Read the degree from `report.degree`. |
+| `select_degree(data, degrees)` | Degree and block leave-one-observation-out scores for velocity data. |
+| `tangent_space(point)`, `residual_floor(data)` | Admissible velocities at a point and least possible velocity SSE across degrees, including repeated observations. |
+| `lagrange_interpolant(data)`, `interpolation_degree_bound(data)` | Constructive interpolation of compatible data, including the divergence-free construction. |
+| `X.fit_legendre(data, degree)` | Numerical `FitReport` from the local Legendre basis on bounded planar cells. |
 
-Notes:
+`InterpolationData.from_pairs(data)` preserves repeated sites. With `report.exact`, the ranks certify interpolability when `rank == augmented_rank` and uniqueness when `rank == dimension`. Floating-point inputs yield numerical ranks. The `fit` method computes least-squares coefficients numerically in both cases. Use `lagrange_interpolant` for an exact constructive field from compatible rational data. `hyperplane_arrangements.fit.evaluation_matrix(geometry, data, basis)` exposes the design, observation vector and exactness flag.
 
-- Ranks are **exact** whenever the data are rational; `FitReport.exact` says so.
-  `rank == augmented_rank` means exact interpolation is possible, and
-  `rank == dimension` means the minimiser is unique. A small residual alone
-  establishes neither.
-- `residual_floor` is the minimum over the *whole* module, every degree
-  included. A fit above the floor is degree-limited; a positive floor means no
-  degree will ever fit, because some prescribed velocity points through a facet.
-- `whole_space(d)` is the degenerate domain with no facets, whose model is all of
-  `R_{<=k}^d`. It is the honest way to fit an unconstrained comparison field on
-  the same code path, and it is also the local model of a cell with no exterior
-  facet.
-- `from_vertices` keeps the sign convention `h_i <= 0` inside `P`, and solves
-  each facet equation exactly from the vertices lying on it rather than
-  rationalising scipy's unit normals.
+`VectorField.v` is the Sage vector of components. `u.dehomogenize()` projects a homogeneous field to `t=1`. `VectorFieldModule.coefficient_matrix()` has one row per field. `degrees()` sorts the degrees, while iterating over generators preserves their order. The module provides `graded_component`, `affine_basis`, `divergence_free`, `curl_free` and `harmonic`.
 
-## 3c. `PolyhedralComplex` — non-convex domains
+For a convex domain, `P.boundary_matrix(k)`, `P.stream_function_basis(k)`, `P.is_tangential(field)` and `P.tangency_defect(field)` expose the boundary conditions. For a complex, `X.gluing_matrix(k)` assembles the trace conditions. The piecewise field provides `interface_mismatch`, `boundary_leakage` and `smoothness_profile`. Named decompositions include `l_shape`, `plus_shape`, `square_annulus` and `irregular_annulus`.
 
-Tangency needs convexity, so a non-convex domain is decomposed into convex cells
-meeting face to face: tangency is imposed only at each cell's **exterior**
-facets, and the cells are glued by matching polynomial traces on their shared
-faces. Interior facets are matching interfaces, not walls.
+For repeated numerical fits, `PolynomialModel(fields, d, orthonormal=True)` stores an exact single-cell basis as a monomial coefficient tensor in an orthonormal basis of the same coefficient space. Its `matrix`, `normal_matrix`, `divergence_matrix` and `curl_matrix` act on arrays of points, and `velocity(coefficients)` returns the fitted field as a function. On a bounded planar complex, `legendre_fit.exact_legendre_basis(X, k, smoothness=r, divergence_free=False)` returns the exact space as an orthonormal coefficient matrix for `LocalLegendreField`, whose `velocity_matrix`, `vorticity_matrix`, `normal_matrix` and `constraint_matrix` give the observation and constraint rows. `coefficient_model.least_squares` solves for many right-hand sides with unit-norm columns, `block_loo_scores(design, targets, d)` scores them with one factorization, and `field_tools.rk4_trajectories` integrates particle paths.
 
-```python
-X = l_shape()                    # three unit squares
-X.local_dimensions(3)            # [12, 9, 9]
-X.gluing_matrix(3).rank()        # 12
-X.dimension(3)                   # 18 = ker Gamma_3
-field, report = X.fit(data, 3)
-```
+`hyperplane_arrangements.baselines` contains the comparison fits, independent of Sage. `DivergenceFreeGaussian(sites, shape)` is the matrix-valued Gaussian kernel with `fit(targets, ridge)` and `fit_boundary_penalized(targets, ridge, weight, normal_rows)`. `P3StreamSpace(nodes, triangles, boundary_psi)` is the space of rotated gradients of cubic stream functions on a triangulation, fitted with a C⁰ interior-penalty regularizer.
 
-| Method | What it gives |
-| :--- | :--- |
-| `X.local_basis(k)` / `X.local_dimensions(k)` | a basis of `V_{c,k}` per cell |
-| `X.gluing_matrix(k)` | the trace-matching map `Gamma_k`; `smoothness=r` matches derivatives through order `r` as well (across a shared facet, divisibility of the jump by `h^(r+1)`) |
-| `X.basis(k)` / `X.dimension(k)` | `W_k(Delta) = ker Gamma_k`, as `PiecewiseField`s; both take `smoothness` too |
-| `X.fit(data, k)` | least squares over `W_k(Delta)`, with the same rank diagnostics |
-| `field.interface_mismatch(order=r)` | the largest sampled jump of the order-`r` derivatives across an interior face |
-| `field.smoothness_profile(max_order)` | that jump for `r = 0, 1, 2, ...` — round-off up to the order actually glued, a leap one order above |
-| `field.vorticity(points)` / `field.divergence(points)` | planar derivatives, batched; **discontinuous** across the interfaces of a merely continuous field, which is what makes them the quantities to plot when comparing gluing orders |
-| `X.cells_containing(points)` | vectorised cell lookup, `-1` outside the domain |
-| `field.boundary_leakage()` | the sampled normal component over the exterior facets |
-| `X.exterior_outline()` / `X.interior_outline()` | planar segments for drawing |
-
-Which facets are exterior is worked out from the decomposition: a facet is
-interior exactly when another cell meets it in a face of dimension `d-1`. In the
-L-shape that correctly keeps `x = 1` exterior for the third cell, since the
-second cell touches it only at the vertex `(1, 1)`.
-
-Three decompositions are named, so their invariants are pinned by
-`tests/test_piecewise.py` rather than retyped in a notebook:
-
-| builder | what it is for |
-| :--- | :--- |
-| `l_shape()` | the paper's Example 8.2; three unit squares, `12, 9, 9` local dimensions, `rank Gamma_3 = 12`, `dim W_3 = 18` |
-| `square_annulus()` | `[0,3]^2` minus the middle square: non-convex **and** not simply connected, so tangency applies to two boundary components and the flow circulates. Four of its twelve shared faces are single vertices |
-| `plus_shape()` | a centre square with four arms; the centre cell has **no exterior facet**, so its local model is the unconstrained `R_{<=k}^2` — the degenerate case the construction covers and an implementation is tempted to drop |
-
-## 4. `VectorField` Methods
-
-Functions operating on individual vectors / derivations are encapsulated in
-`VectorField`.
-
-| Old Shim Function | New OOP Method |
-| :--- | :--- |
-| `vector_to_derivative(u)` | `u.to_derivative()` |
-| `derivative_to_vector(u)` | `VectorField.from_derivative(u)` |
-| `divergence(u, S)` | `u.divergence()` |
-| `rot(u, S)` | `u.curl()` |
-| `laplacian(u, S)` | `u.laplacian()` |
-
-`VectorField` delegates unknown *public* attributes to the underlying Sage
-vector (so `u.dot_product(...)`, `u.subs(...)` and friends work), but not
-private or dunder names — that keeps `copy`/`deepcopy`/unpickling from
-recursing.
-
-The planar curl is `dv/dx - du/dy`, matching
-`field_tools.evaluate_planar_vorticity` and `ConvexPolygonFlow.vorticity`.
-
-## 5. Saito-type criteria: sign conventions
-
-Three related methods compute scaled maximal minors `g_I = det(M_I) / Q`. The
-scaled minor *ideal* is sign-independent, but the individual coefficients are
-not, so the conventions are worth stating:
-
-| Method | Sign applied to `det(M_I)` |
-| :--- | :--- |
-| `delta_I(I)` | `(-1)^{sigma(I)}` with `sigma(I) = sum_k (i_k - k) + ell` |
-| `saito_coefficients()` (the `p = ell + 1` list) | `(-1)^i` for `I = [p] \ {i}` — **the same convention** |
-| `saito_coefficients(as_dict=True, signed=True)` | `(-1)^{sum_k (i_k - k)}` — differs by the global factor `(-1)^ell` |
-| `scaled_minor_tensor(signed=True)` | Hodge sign `(-1)^{sigma(T)}` on the *unsigned* minors |
-
-`delta_I` and the default `saito_coefficients()` list now agree term by term;
-`scaled_minor_tensor` / `scaled_minor_matrix` keep their own convention because
-the cofactor identity `scaled_minor_matrix(G) * M_G == 0` depends on it.
-
-## 5b. Scaled minor ideals beyond the `p = ell + 1` case
-
-These methods support the worked examples of the scaled-minor-ideal paper
-(`notebooks/Scaled_minor_ideal_paper_examples.ipynb`):
-
-| Method | What it gives |
-| :--- | :--- |
-| `A.product(B)` | the product arrangement; `D(A x B) = D(A) (+) D(B)`, so `pd` is the max while the non-free locus is the *union* |
-| `A.localisation_at_prime(p)` / `A.local_projective_dimension(p)` | `A_p = {H : alpha_H in p}` and `pd_{S_p} D(A)_p = pd_S D(A_p)` |
-| `A.nonfree_locus(G)` | minimal primes of `I_A(G)` with their heights |
-| `A.local_height_pd_report(G)` | the local bound `ht p >= pd D(A)_p + 2` per component, next to the global `ht I_A(G) >= pd_S D(A) + 2`, **which can fail** |
-| `A.syzygy_matrix(G)` / `A.syzygy_minor_ideal(G)` | `Syz(G)` for an arbitrary candidate list (`relations()` only handles the minimal generators), and `I_s(N)` |
-| `A.check_normalised_hilbert_burch(G)` | `det M_K = c Q eps(K) n_{[p]\K}`, `I_A(G) = I_s(N)`, and the degree bookkeeping `deg n_T = e - sum_{i in T} d_i` |
-| `A.fitting_ideal(j, G)` | `Fitt_j(SG)`; `Fitt_ell(D(A))` and `I_A(G)` share a radical always and coincide exactly when `pd_S D(A) <= 1` |
-| `A.generation_defect(G)` | Krull and `K`-dimension of `D(A)/SG` — the obstruction to reflexivity of `E = SG` |
-| `A.euler_restriction(H, G)` | `(A^H, [rho_H(theta)])`, so the generator criterion can be run over `S/(alpha_H)` |
-
-Caveats worth remembering:
-
-- `check_normalised_hilbert_burch` **reports** whether `Syz(G)` is free rather
-  than assuming it; the theorem only applies when it is, which for `p = ell + 1`
-  is automatic and for longer lists is not (see
-  `library.boolean_non_reflexive_list`).
-- `local_height_pd_report` computes the *local* projective dimension by
-  localising the arrangement, not by localising the resolution.
-- `generation_defect` reports `dimension = -1`, `vdim = 0` for the zero module,
-  i.e. when `G` does generate — Singular's convention.
-
-## 6. Summary for Notebook Upgrades
-
-1. Import explicitly from `hyperplane_arrangements`.
-2. Replace top-level function calls with method calls on `HyperplaneArrangement`,
-   `VectorFieldModule` or `VectorField`.
-3. Note `dehomogenize` uses the American spelling with a 'z'.
-4. `search_free_addition` returns `None` when no free addition is found (it used
-   to return the last candidate it tried).
-
+[Vector-field reconstruction examples](notebooks/reconstruction/planar_interpolation.ipynb) · [Experiments of the fitting paper](notebooks/reconstruction/paper_experiments.ipynb)
 
 ## Certified planar chamber lower bounds
 
-`minimal_region.chamber_lower_bound(m, *, normals=None, exponents=None,
+`chamber_bounds.chamber_lower_bound(m, *, normals=None, exponents=None,
 max_multiplicity=None, allowed_supports=None, method="integer", max_nodes=1000,
 max_variables=512)` returns a `ChamberLowerBound` record. This is a lower bound
 for **real affine line arrangements** with the specified distinct directions
 and positive multiplicities, rather than another offset-search algorithm.
 
 ```python
-from hyperplane_arrangements.minimal_region import chamber_lower_bound
+from hyperplane_arrangements.chamber_bounds import chamber_lower_bound
 
-# The normal import requires Sage because the package __init__ imports Sage.
-# The Python-only notebook below uses the direct-file importlib loader instead.
 r = chamber_lower_bound([2, 2, 2, 2],
                         normals=[(0, 1), (1, 0), (1, 2), (2, 1)])
 assert r.lower_bound == r.exact_minimum == 26
@@ -385,4 +204,4 @@ and rebuilding tableaux favor modest direction sets; larger problems can be
 slow even when the node budget is small.
 
 The executed Python 3 walkthrough is
-[`notebooks/region/ChamberLowerBounds.ipynb`](notebooks/region/ChamberLowerBounds.ipynb).
+[Chamber lower bounds notebook](notebooks/chambers/planar_chambers.ipynb#certified-bounds).

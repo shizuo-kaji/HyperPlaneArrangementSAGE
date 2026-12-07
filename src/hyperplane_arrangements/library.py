@@ -2,165 +2,71 @@
 A library of well-known hyperplane arrangements.
 """
 
-from sage.all import matrix, QQ, vector
+from itertools import combinations, permutations, product
+from sage.all import identity_matrix, matrix, QQ, vector
 from .arrangement import HyperplaneArrangement
 from .vector_field import VectorField
 
 
+def _pair_normal(n, i, j, sign=-1):
+    row = [0] * n
+    row[i], row[j] = 1, sign
+    return row
+
+
 def braid(n, base_field=QQ):
-    """
-    Return the braid arrangement (Coxeter arrangement of type A_{n-1}) in R^n.
-    The hyperplanes are x_i - x_j = 0 for 1 <= i < j <= n.
-    """
-    if n <= 0:
-        return HyperplaneArrangement(matrix(base_field, 0, 0))
+    """Braid arrangement x_i - x_j = 0 in dimension n."""
+    rows = [_pair_normal(n, i, j) for i, j in combinations(range(n), 2)]
+    return HyperplaneArrangement(matrix(base_field, len(rows), n, rows))
+
+
+def _signed_arrangement(n, base_field, coordinates):
     rows = []
+    signs = (-1,) if base_field.characteristic() == 2 else (-1, 1)
     for i in range(n):
         for j in range(i + 1, n):
-            row = [base_field(0)] * n
-            row[i] = base_field(1)
-            row[j] = base_field(-1)
-            rows.append(row)
-    if not rows:
-        return HyperplaneArrangement(matrix(base_field, 0, n))
-    return HyperplaneArrangement(matrix(base_field, rows))
+            rows.extend(_pair_normal(n, i, j, sign) for sign in signs)
+        if coordinates:
+            rows.append([int(j == i) for j in range(n)])
+    return HyperplaneArrangement(matrix(base_field, len(rows), n, rows))
 
 
 def type_B(n, base_field=QQ):
-    """
-    Return the Coxeter arrangement of type B_n (also C_n) in R^n.
-    The hyperplanes are x_i +/- x_j = 0 for 1 <= i < j <= n, and x_i = 0 for 1 <= i <= n.
-    """
-    if n <= 0:
-        return HyperplaneArrangement(matrix(base_field, 0, 0))
-    rows = []
-    for i in range(n):
-        for j in range(i + 1, n):
-            row1 = [base_field(0)] * n
-            row2 = [base_field(0)] * n
-            row1[i] = base_field(1)
-            row1[j] = base_field(-1)
-            row2[i] = base_field(1)
-            row2[j] = base_field(1)
-            rows.append(row1)
-            rows.append(row2)
-        row3 = [base_field(0)] * n
-        row3[i] = base_field(1)
-        rows.append(row3)
-    if not rows:
-        return HyperplaneArrangement(matrix(base_field, 0, n))
-    return HyperplaneArrangement(matrix(base_field, rows))
+    """Coxeter arrangement with mirrors x_i = ±x_j and x_i = 0."""
+    return _signed_arrangement(n, base_field, coordinates=True)
 
 
 def type_D(n, base_field=QQ):
-    """
-    Return the Coxeter arrangement of type D_n in R^n.
-    The hyperplanes are x_i +/- x_j = 0 for 1 <= i < j <= n.
-    """
-    if n <= 0:
-        return HyperplaneArrangement(matrix(base_field, 0, 0))
-    rows = []
-    for i in range(n):
-        for j in range(i + 1, n):
-            row1 = [base_field(0)] * n
-            row2 = [base_field(0)] * n
-            row1[i] = base_field(1)
-            row1[j] = base_field(-1)
-            row2[i] = base_field(1)
-            row2[j] = base_field(1)
-            rows.append(row1)
-            rows.append(row2)
-    if not rows:
-        return HyperplaneArrangement(matrix(base_field, 0, n))
-    return HyperplaneArrangement(matrix(base_field, rows))
+    """Coxeter arrangement with mirrors x_i = ±x_j."""
+    return _signed_arrangement(n, base_field, coordinates=False)
+
+
+def _braid_cone(n, base_field, offsets):
+    pairs = list(combinations(range(n), 2))
+    normals = matrix(base_field, len(pairs), n, [_pair_normal(n, i, j) for i, j in pairs])
+    return HyperplaneArrangement.cone(normals, [offsets(i, j) for i, j in pairs],
+                                     base_field=base_field)
 
 
 def shi(n, base_field=QQ):
-    """
-    Return the cone of the Shi arrangement of type A_{n-1} in R^{n+1}.
-    The affine hyperplanes are x_i - x_j = 0, 1 for 1 <= i < j <= n.
-    """
-    if n <= 0:
-        return HyperplaneArrangement(matrix(base_field, 0, 0))
-    normals = []
-    offsets = []
-    for i in range(n):
-        for j in range(i + 1, n):
-            normal = [0] * n
-            normal[i] = 1
-            normal[j] = -1
-            normals.append(tuple(normal))
-            offsets.append([0, 1])
-    if not normals:
-        return HyperplaneArrangement(matrix(base_field, [[1] + [0]*n]))
-    return HyperplaneArrangement.cone_of_arrangement(normals, offsets, base_field=base_field)
+    """Cone of the Shi arrangement x_i - x_j = 0, 1."""
+    return _braid_cone(n, base_field, lambda i, j: (0, 1))
 
 
 def catalan(n, base_field=QQ):
-    """
-    Return the cone of the Catalan arrangement of type A_{n-1} in R^{n+1}.
-    The affine hyperplanes are x_i - x_j = -1, 0, 1 for 1 <= i < j <= n.
-    """
-    if n <= 0:
-        return HyperplaneArrangement(matrix(base_field, 0, 0))
-    normals = []
-    offsets = []
-    for i in range(n):
-        for j in range(i + 1, n):
-            normal = [0] * n
-            normal[i] = 1
-            normal[j] = -1
-            normals.append(tuple(normal))
-            offsets.append([-1, 0, 1])
-    if not normals:
-        return HyperplaneArrangement(matrix(base_field, [[1] + [0]*n]))
-    return HyperplaneArrangement.cone_of_arrangement(normals, offsets, base_field=base_field)
+    """Cone of the Catalan arrangement x_i - x_j = -1, 0, 1."""
+    return _braid_cone(n, base_field, lambda i, j: (-1, 0, 1))
 
 
 def linial(n, base_field=QQ):
-    """
-    Return the cone of the Linial arrangement of type A_{n-1} in R^{n+1}.
-    The affine hyperplanes are x_i - x_j = 1 for 1 <= i < j <= n.
-    """
-    if n <= 0:
-        return HyperplaneArrangement(matrix(base_field, 0, 0))
-    normals = []
-    offsets = []
-    for i in range(n):
-        for j in range(i + 1, n):
-            normal = [0] * n
-            normal[i] = 1
-            normal[j] = -1
-            normals.append(tuple(normal))
-            offsets.append([1])
-    if not normals:
-        return HyperplaneArrangement(matrix(base_field, [[1] + [0]*n]))
-    return HyperplaneArrangement.cone_of_arrangement(normals, offsets, base_field=base_field)
+    """Cone of the Linial arrangement x_i - x_j = 1."""
+    return _braid_cone(n, base_field, lambda i, j: (1,))
 
 
 def ish(n, base_field=QQ):
-    """
-    Return the cone of the Ish arrangement in R^{n+1}.
-    The affine hyperplanes are x_i - x_j = 0 for 1 <= i < j <= n,
-    and x_1 - x_j = i for 1 <= i < j <= n.
-    """
-    if n <= 0:
-        return HyperplaneArrangement(matrix(base_field, 0, 0))
-    normals = []
-    offsets = []
-    for i in range(n):
-        for j in range(i + 1, n):
-            normal = [0] * n
-            normal[i] = 1
-            normal[j] = -1
-            normals.append(tuple(normal))
-            if i == 0:
-                offsets.append(list(range(j + 1)))
-            else:
-                offsets.append([0])
-    if not normals:
-        return HyperplaneArrangement(matrix(base_field, [[1] + [0]*n]))
-    return HyperplaneArrangement.cone_of_arrangement(normals, offsets, base_field=base_field)
+    """Cone of the Ish arrangement with x_1 - x_j shifted by 0 through j-1."""
+    return _braid_cone(n, base_field, lambda i, j: range(j + 1) if i == 0 else (0,))
+
 
 SUPPORTED_EXCEPTIONAL_TYPES = ('E6', 'E7', 'E8', 'F4', 'G2', 'H3', 'H4')
 
@@ -187,86 +93,35 @@ def exceptional_coxeter(type_name, base_field=QQ):
         rows = [list(r.to_vector()) for r in roots]
         return HyperplaneArrangement(matrix(base_field, rows))
         
-    elif type_name in ('H3', 'H4'):
-        from sage.all import NumberField, PolynomialRing, QQ, RLF
-        import itertools
-        
-        # Golden ratio via NumberField for performance
-        K = NumberField(PolynomialRing(QQ, 'x')([ -1, -1, 1 ]), 'tau', embedding=RLF(1.618034))
-        tau = K.gen()
-        inv_tau = 1 / tau
-        
-        if type_name == 'H3':
-            all_roots = []
-            for i in range(3):
-                r = [0, 0, 0]
-                r[i] = 1
-                all_roots.append(r)
-                
-            base_perms = [(0, 1, 2), (1, 2, 0), (2, 0, 1)]
-            for p in base_perms:
-                for signs in itertools.product([1, -1], repeat=3):
-                    val = [1, tau, inv_tau]
-                    r = [0, 0, 0]
-                    for i in range(3):
-                        r[p[i]] = signs[i] * val[i]
-                    all_roots.append(r)
-                    
-            pos_roots = []
-            for r in all_roots:
-                for x in r:
-                    if x != 0:
-                        if float(x) > 0:
-                            pos_roots.append(r)
-                        break
-            
-            return HyperplaneArrangement(matrix(K, pos_roots))
-            
-        elif type_name == 'H4':
-            all_roots = []
-            for i in range(4):
-                r = [0]*4; r[i] = 1; all_roots.append(r)
-                
-            for signs in itertools.product([1, -1], repeat=4):
-                all_roots.append([s for s in signs])
-                
-            def is_even(p):
-                r"""
-                Check if the value is even.
-                """
-                inversions = sum(1 for i in range(4) for j in range(i+1, 4) if p[i] > p[j])
-                return inversions % 2 == 0
-                
-            even_perms = [p for p in itertools.permutations([0,1,2,3]) if is_even(p)]
-            
-            for p in even_perms:
-                for signs in itertools.product([1, -1], repeat=3):
-                    val = [0, 1, tau, inv_tau]
-                    r = [0, 0, 0, 0]
-                    r[p[0]] = 0
-                    r[p[1]] = signs[0] * val[1]
-                    r[p[2]] = signs[1] * val[2]
-                    r[p[3]] = signs[2] * val[3]
-                    all_roots.append(r)
-                    
-            pos_roots = []
-            for r in all_roots:
-                for x in r:
-                    if x != 0:
-                        if float(x) > 0:
-                            pos_roots.append(r)
-                        break
-                        
-            return HyperplaneArrangement(matrix(K, pos_roots))
-            
-    else:
-        raise ValueError(
-            f"Unknown exceptional Coxeter type: {type_name}; "
-            f"supported types are {', '.join(SUPPORTED_EXCEPTIONAL_TYPES)}"
-        )
+    if type_name not in ('H3', 'H4'):
+        raise ValueError(f"Unknown exceptional Coxeter type: {type_name}; "
+                         f"supported types are {', '.join(SUPPORTED_EXCEPTIONAL_TYPES)}")
+
+    from sage.all import NumberField, PolynomialRing, RLF
+    K = NumberField(PolynomialRing(QQ, 'x')([-1, -1, 1]), 'tau', embedding=RLF(1.618034))
+    tau = K.gen()
+    n = int(type_name[1])
+    rows = list(identity_matrix(K, n).rows())
+    values = [1, tau, 1 / tau]
+    if n == 4:
+        rows.extend((1, *tail) for tail in product((1, -1), repeat=3))
+        values.insert(0, 0)
+
+    for perm in permutations(range(n)):
+        inversions = sum(a > b for a, b in combinations(perm, 2))
+        if inversions % 2:
+            continue
+        # The nonzero entries are positive before signing. Retain one
+        # representative per mirror by fixing the first nonzero sign.
+        active = sorted((position, value) for position, value in zip(perm, values) if value)
+        for tail in product((1, -1), repeat=len(active) - 1):
+            row = [0] * n
+            for (position, value), sign in zip(active, (1, *tail)):
+                row[position] = sign * value
+            rows.append(row)
+    return HyperplaneArrangement(matrix(K, rows))
 
 
-# --------------------------------------------------------------------------- #
 # Named examples
 # --------------------------------------------------------------------------- #
 #
@@ -281,24 +136,18 @@ def boolean(n, base_field=QQ):
 
     Free with exponents ``(1, ..., 1)``.
     """
-    if n <= 0:
-        return HyperplaneArrangement(matrix(base_field, 0, 0))
-    rows = [[base_field(1 if j == i else 0) for j in range(n)] for i in range(n)]
-    return HyperplaneArrangement(matrix(base_field, rows))
+    return HyperplaneArrangement(identity_matrix(base_field, n))
 
 
 def boolean_plus_diagonal(n=3, base_field=QQ):
     """Boolean arrangement plus the diagonal ``x_1 + ... + x_n = 0``.
 
     For ``n = 3`` this is ``xyz(x + y + z) = 0``, the smallest SPOG example and
-    the running example of ``LogarithmicVectorFieldsOfArrangements.ipynb``:
+    the running example of ``logarithmic_vector_fields.ipynb``:
     not free, degrees ``[1, 2, 2, 2]``, ``pd = 1``.
     """
-    if n <= 0:
-        return HyperplaneArrangement(matrix(base_field, 0, 0))
-    rows = [[base_field(1 if j == i else 0) for j in range(n)] for i in range(n)]
-    rows.append([base_field(1)] * n)
-    return HyperplaneArrangement(matrix(base_field, rows))
+    A = boolean(n, base_field)
+    return A.addition([1] * n) if n > 1 else A
 
 
 def spog_rank3(base_field=QQ):
@@ -338,7 +187,7 @@ def pd1_rank2_syzygies(base_field=QQ):
 
 
 def ntf_dim4(base_field=QQ):
-    """Ten planes in ``R^4``: the dimension-4 example of ``Examples_NTF-2.ipynb``.
+    """Ten planes in ``R^4``: the dimension-4 example of ``close_to_free.ipynb``.
 
     Free with degrees ``[1, 3, 3, 3]``.  Its two-hyperplane deletions are the
     "close to free" arrangements of Chu (2025), and several of them realise
@@ -380,7 +229,7 @@ def braid_extended_dim4(base_field=QQ):
 
 
 def ziegler_pair(base_field=QQ):
-    """Ziegler's pair: same intersection lattice, different exponents.
+    """Ziegler's pair has isomorphic intersection lattices and different minimal generator degrees.
 
     Nine lines in ``P^2`` with six triple points and eighteen double points.  In
     ``B`` the six triple points lie on a smooth conic, in ``A`` they do not, and
@@ -465,8 +314,7 @@ def boolean_redundant_list(base_field=QQ):
 
     ``G = (x d_x, y d_y, z d_z, theta_E)`` generates ``D(A)``, but deleting
     ``theta_E`` already leaves a basis, so one scaled minor is a unit and
-    ``I_A(G) = S`` is *improper*.  This is the situation the properness
-    hypothesis of the main theorem excludes.
+    ``I_A(G) = S``. This is the free case of the one-extra-generator criterion.
 
     Returns ``(A, G)``.
     """

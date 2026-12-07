@@ -49,8 +49,6 @@ friends.
 
 from __future__ import annotations
 
-import itertools
-from dataclasses import dataclass
 from fractions import Fraction
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -62,13 +60,16 @@ from sage.modules.free_module_element import vector
 from sage.rings.rational_field import QQ
 
 from .arrangement import HyperplaneArrangement
-from .field_tools import evaluate_affine_field, monomial_exponents as _monomial_exponents
+from .fit import (FitReport, InterpolationData, _exact_scalar_in_field, _fit_basis,
+                  _project_velocity, _velocity_residual_floor)
+from .field_tools import (
+    coefficient_table, evaluate_affine_field, evaluate_terms,
+    monomial_exponents as _monomial_exponents,
+)
 from .vector_field import VectorField, VectorFieldModule
 
 __all__ = [
     'ConvexPolyhedralDomain',
-    'InterpolationData',
-    'FitReport',
 ]
 
 
@@ -88,130 +89,6 @@ def _to_field(value, base_field, max_denominator=10 ** 6):
     return base_field(value)
 
 
-def coefficient_table(polynomial, n_spatial: int) -> List[Tuple[float, Tuple[int, ...]]]:
-    """``[(coefficient, spatial exponents)]`` for fast repeated evaluation.
-
-    The homogenising variable is dropped, which is the same as setting it to 1:
-    an affine field never involves it with a positive exponent.
-    """
-    terms = []
-    for exps, coefficient in polynomial.monomial_coefficients().items():
-        terms.append((float(coefficient), tuple(int(e) for e in exps[:n_spatial])))
-    return terms
-
-
-def evaluate_terms(terms, points: np.ndarray) -> np.ndarray:
-    """Evaluate a :func:`coefficient_table` on an ``(N, d)`` array of points.
-
-    Substituting through Sage once per point dominates the cost as soon as a
-    notebook evaluates a field on a plotting grid -- tens of thousands of calls
-    into the symbolic layer for a polynomial with a handful of terms.  Reading
-    the coefficients out once and evaluating with NumPy turns that into a few
-    array operations per term.
-    """
-    out = np.zeros(points.shape[0], dtype=float)
-    for coefficient, exps in terms:
-        term = np.full(points.shape[0], coefficient, dtype=float)
-        for q, e in enumerate(exps):
-            if e:
-                term = term * points[:, q] ** e
-        out += term
-    return out
-
-
-# ----------------------------------------------------------------------------
-# data containers
-# ----------------------------------------------------------------------------
-@dataclass
-class InterpolationData:
-    """Observations ``(x_s, u_s)`` with the bookkeeping the paper's tables need.
-
-    ``points`` and ``velocities`` are kept as exact base-field matrices when the
-    input is rational, so that ranks are exact rather than thresholded.
-    """
-
-    points: List[Tuple]
-    velocities: List[Tuple]
-
-    def __len__(self) -> int:
-        return len(self.points)
-
-    def __iter__(self):
-        return iter(zip(self.points, self.velocities))
-
-    def head(self, n: int) -> 'InterpolationData':
-        """The first ``n`` observations, as used by the paper's rank tables."""
-        return InterpolationData(self.points[:n], self.velocities[:n])
-
-    def as_dict(self) -> Dict[Tuple, Tuple]:
-        """The ``{point: velocity}`` mapping that :func:`fit_vf` consumes."""
-        return {tuple(float(c) for c in p): tuple(float(c) for c in u)
-                for p, u in zip(self.points, self.velocities)}
-
-
-@dataclass
-class FitReport:
-    """The outcome of a bounded-degree fit, with exact rank diagnostics.
-
-    Attributes
-    ----------
-    degree, dimension
-        The degree bound ``k`` and ``dim Poly_d(P)_{<=k}``.
-    rank, augmented_rank
-        Ranks of the evaluation matrix ``A`` and of ``[A | b]``.  Exact
-        (rational) whenever the data and the basis are rational.
-    interpolates
-        ``rank == augmented_rank``: the data lie in the image of the evaluation
-        map, so the minimum of the fitting error is exactly zero.
-    unique
-        ``rank == dimension``: the evaluation map is injective on the model, so
-        the minimiser is unique.
-    residual
-        The numerical sum of squared errors of the returned field, or ``None``
-        when only the ranks were requested.
-    """
-
-    degree: int
-    dimension: int
-    rank: int
-    augmented_rank: int
-    residual: Optional[float] = None
-    field: Optional[VectorField] = None
-    exact: bool = True
-
-    @property
-    def interpolates(self) -> bool:
-        return self.rank == self.augmented_rank
-
-    @property
-    def unique(self) -> bool:
-        return self.rank == self.dimension
-
-    def _repr_(self) -> str:
-        return repr(self)
-
-    def __repr__(self) -> str:
-        bits = [
-            f'degree {self.degree}',
-            f'dim {self.dimension}',
-            f'rank A {self.rank}',
-            f'rank [A|b] {self.augmented_rank}',
-            'interpolates' if self.interpolates else 'no exact interpolation',
-        ]
-        if self.residual is not None:
-            bits.append(f'residual {self.residual:.3e}')
-        if not self.exact:
-            bits.append('(numerical ranks)')
-        return 'FitReport(' + ', '.join(bits) + ')'
-
-    def row(self) -> Tuple[int, int, int, int]:
-        """``(k, dim, rank A, rank [A|b])`` -- one row of the paper's tables."""
-        return (self.degree, self.dimension, self.rank, self.augmented_rank)
-
-
-# ----------------------------------------------------------------------------
-# the domain
-# ----------------------------------------------------------------------------
 class ConvexPolyhedralDomain:
     r"""A full-dimensional convex polyhedron and its tangential field spaces.
 
@@ -233,7 +110,7 @@ class ConvexPolyhedralDomain:
 
         sage: from hyperplane_arrangements.polyhedral_domain import ConvexPolyhedralDomain
         sage: P = ConvexPolyhedralDomain.from_vertices([(0, 0), (-1, 0), (0, -1)])
-        sage: [P.dimension_of_model(k) for k in range(5)]
+        sage: [P.dimension(k) for k in range(5)]
         [0, 0, 3, 8, 15]
     """
 
@@ -259,14 +136,17 @@ class ConvexPolyhedralDomain:
                 raise ValueError(f'facet {i} has zero normal vector')
         self.facets = matrix(base_field, len(coerced), self.d + 1, coerced) \
             if coerced else matrix(base_field, 0, self.d + 1)
+        self.facets.set_immutable()
         self.m = self.facets.nrows()
 
         # The cone: the homogenised facets together with x_0 = 0, in the
         # convention of HyperplaneArrangement (the homogenising variable is the
         # *last* ring generator).
-        cone_rows = [[base_field(0)] * self.d + [base_field(1)]]
-        cone_rows.extend([list(r) for r in self.facets.rows()])
-        self.arrangement = HyperplaneArrangement(matrix(base_field, cone_rows))
+        normals = self.facets[:, :self.d]
+        offsets = [(-row[-1],) for row in self.facets.rows()]
+        self.arrangement = HyperplaneArrangement.cone(normals, offsets, base_field=base_field)
+        if self.arrangement.num_planes != self.m + 1:
+            raise ValueError('each facet must have a distinct supporting hyperplane')
         self.S = self.arrangement.S
         #: the spatial ring variables ``x_1, ..., x_d`` of the paper
         self.x = self.S.gens()[:self.d]
@@ -280,51 +160,14 @@ class ConvexPolyhedralDomain:
     def from_vertices(cls, vertices, *, base_field=QQ, max_denominator=10 ** 6):
         """Build the domain as the convex hull of ``vertices``.
 
-        The vertices are rationalised first and each facet equation is then
-        solved for **exactly** from the vertices lying on it, rather than being
-        read off scipy's unit-length hull normals.  That matters in practice:
-        rationalising a normalised float normal produces coefficients with
-        six-digit denominators, and the Groebner computation behind
-        ``method='syzygy'`` is very sensitive to their size.  Solving exactly
-        recovers the small integer equations one would write by hand.
-
-        Unlike :meth:`HyperplaneArrangement._matrix_from_vertices`, the sign of
-        each facet equation is kept, so ``h_i <= 0`` really does cut out the
-        hull and :meth:`contains` is meaningful.
+        Over QQ, floating-point coordinates are rationalised with the given
+        denominator bound. Sage computes the extreme points and supporting
+        inequalities over the coefficient field, preserving small rational
+        features. Facets follow Sage’s inequality order, with ``h_i <= 0`` on the hull.
         """
-        from scipy.spatial import ConvexHull, QhullError
-
-        pts = np.asarray([[float(c) for c in v] for v in vertices], dtype=float)
-        if pts.ndim != 2:
-            raise ValueError('``vertices`` must be a list of coordinate tuples')
-        d = pts.shape[1]
-        if pts.shape[0] <= d:
-            raise ValueError(f'need at least {d + 1} vertices in dimension {d}')
-        try:
-            hull = ConvexHull(pts)
-        except QhullError as exc:
-            raise ValueError('convex hull construction failed; check for degeneracy') from exc
-
-        exact = [[_to_field(c, base_field, max_denominator) for c in v] for v in vertices]
-        centroid = [sum(v[q] for v in exact) / len(exact) for q in range(d)]
-
-        rows, seen = [], set()
-        for simplex in hull.simplices:
-            row = _hyperplane_through(([exact[int(i)] for i in simplex]), base_field, d)
-            if row is None:
-                continue
-            value = sum(row[q] * centroid[q] for q in range(d)) + row[d]
-            if value == 0:
-                continue
-            if value > 0:
-                row = [-c for c in row]
-            row = _clear_denominators(row, base_field)
-            key = tuple(row)
-            if key not in seen:
-                seen.add(key)
-                rows.append(row)
+        rows, points = _hull_facets(vertices, base_field, max_denominator)
         domain = cls(rows, base_field=base_field)
-        domain._vertices = [tuple(v) for v in exact]
+        domain._vertices = points
         return domain
 
     @classmethod
@@ -355,7 +198,13 @@ class ConvexPolyhedralDomain:
 
     def evaluate_facets(self, point) -> List:
         """The vector `(h_1(x), \\ldots, h_m(x))` at ``point``, exactly."""
-        coords = [_to_field(c, self.K) for c in point]
+        coords = []
+        for c in point:
+            try:
+                coords.append(_to_field(c, self.K))
+            except (TypeError, ValueError):
+                # Algebraic sites may live in a real extension of the facet field.
+                coords.append(c)
         if len(coords) != self.d:
             raise ValueError(f'point has {len(coords)} coordinates, expected {self.d}')
         out = []
@@ -388,13 +237,7 @@ class ConvexPolyhedralDomain:
 
     def project_to_tangent_space(self, point, velocity):
         """Orthogonal projection of ``velocity`` onto `T_x`, as a float array."""
-        basis = np.asarray([[float(c) for c in row] for row in self.tangent_space(point)],
-                           dtype=float)
-        u = np.asarray([float(c) for c in velocity], dtype=float)
-        if basis.size == 0:
-            return np.zeros_like(u)
-        q, _ = np.linalg.qr(basis.T)
-        return q @ (q.T @ u)
+        return _project_velocity(self.tangent_space(point), velocity)
 
     # -- the model spaces --------------------------------------------------
     def monomials(self, k: int) -> List:
@@ -491,7 +334,7 @@ class ConvexPolyhedralDomain:
             out[idx] = out.get(idx, self.K.zero()) + coeff
         return {r: c for r, c in out.items() if c != 0}
 
-    def dimension_of_model(self, k: int, method: str = 'restriction') -> int:
+    def dimension(self, k: int, method: str = 'restriction', *, constraint=None) -> int:
         r"""`\dim \mathrm{Poly}_\partial(\mathcal P)_{\le k}`.
 
         ``method='restriction'`` uses `d\binom{k+d}{d} - \operatorname{rank} B_k`;
@@ -501,6 +344,10 @@ class ConvexPolyhedralDomain:
         """
         if k < 0:
             return 0
+        if constraint not in (None, 'tangential'):
+            if method == 'resolution':
+                raise ValueError("the resolution gives the full tangential dimension")
+            return len(self.basis(k, method=method, constraint=constraint))
         if method == 'restriction':
             B = self.boundary_matrix(k)
             return self.ambient_dimension(k) - (B.rank() if B.nrows() else 0)
@@ -509,15 +356,15 @@ class ConvexPolyhedralDomain:
                 return self.ambient_dimension(k)
             return int(self.arrangement.vf_dimension(k))
         if method == 'syzygy':
-            return len(self.tangential_basis(k, method='syzygy'))
+            return len(self.basis(k, method='syzygy'))
         raise ValueError(f'unknown method {method!r}')
 
-    def tangential_basis(self, k: int, method: str = 'restriction') -> VectorFieldModule:
+    def _tangential_basis(self, k: int, method: str = 'restriction') -> VectorFieldModule:
         r"""A basis of `\mathrm{Poly}_\partial(\mathcal P)_{\le k}`.
 
         The returned fields have `d` components in ``self.S``, free of the
         homogenising variable, so they can be handed directly to
-        :func:`~hyperplane_arrangements.fit.fit_vf`,
+        :meth:`fit`,
         :meth:`VectorFieldModule.divergence_free` and the ``field_tools``
         evaluators.
 
@@ -581,8 +428,8 @@ class ConvexPolyhedralDomain:
         projection, the syzygy coordinates and the facet restrictions all line
         up, and it is cheap enough to run inside a notebook.
         """
-        by_restriction = self.tangential_basis(k, method='restriction')
-        by_syzygy = self.tangential_basis(k, method='syzygy')
+        by_restriction = self.basis(k, method='restriction')
+        by_syzygy = self.basis(k, method='syzygy')
         n_r, n_s = len(by_restriction), len(by_syzygy)
         assert n_r == n_s, (
             f'degree {k}: restriction gives dimension {n_r}, syzygies give {n_s}')
@@ -594,7 +441,7 @@ class ConvexPolyhedralDomain:
             for g in by_restriction:
                 assert self.is_tangential(g), (
                     f'degree {k}: a restriction-route basis field is not tangential')
-        by_resolution = self.dimension_of_model(k, method='resolution')
+        by_resolution = self.dimension(k, method='resolution')
         assert n_r == by_resolution, (
             f'degree {k}: basis size {n_r} but the resolution predicts {by_resolution}')
         return True
@@ -608,7 +455,7 @@ class ConvexPolyhedralDomain:
 
         Over an exact coefficient ring the test is exact, and that is the test
         to trust.  A **numerically** fitted field is a different matter:
-        :func:`~hyperplane_arrangements.fit.fit_vf` returns coefficients over
+        :meth:`fit` returns coefficients over
         ``RDF``, so the remainder is a small nonzero polynomial and an exact
         test would answer ``False`` for a field that is tangential to machine
         precision.  For an inexact ring :meth:`tangency_defect` is compared
@@ -705,7 +552,7 @@ class ConvexPolyhedralDomain:
         tangential polynomial field, at any degree.  With rational data and
         ``tolerance = 0`` the test is exact.
         """
-        for point, velocity in data:
+        for point, velocity in InterpolationData.from_pairs(data):
             active = self.active_facets(point)
             for i in active:
                 row = self.facets.row(i)
@@ -717,111 +564,43 @@ class ConvexPolyhedralDomain:
                     return False
         return True
 
-    def residual_floor(self, data: 'InterpolationData') -> float:
+    def residual_floor(self, data: 'InterpolationData', *, exact=False):
         r"""`\sum_s \|u_s - u_s^\top\|^2`, the exact minimum of the fitting error.
 
-        The minimum is over the whole module `\mathrm{Poly}_\partial(\mathcal P)`,
-        every degree included, so a fit that does not reach this value is limited
-        by its degree rather than by the data.  It is zero precisely when
-        :meth:`is_compatible` holds.
+        At repeated sites the best common velocity is the orthogonal projection
+        of the site mean onto the common tangent space. Pass ``exact=True`` for
+        arithmetic over the exact coefficient field.
         """
-        total = 0.0
-        for point, velocity in data:
-            u = np.asarray([float(c) for c in velocity], dtype=float)
-            total += float(np.sum((u - self.project_to_tangent_space(point, u)) ** 2))
-        return total
+        return _velocity_residual_floor(self, data, exact=exact)
 
-    def interpolation_degree_bound(self, data: 'InterpolationData') -> int:
-        r"""The constructive bound `n - 1 + \max_s |J_s|`, where
-        `J_s = \{i : h_i(x_s) \ne 0\}`.
+    def interpolation_degree_bound(self, data: 'InterpolationData', *,
+                                   divergence_free: bool = False) -> int:
+        r"""Constructive degree bound for distinct sites in the cell closure.
 
-        Always at most `n - 1 + m`, and smaller when the samples sit on facets.
+        The bound is `n - 1 + \max_s |J_s|`, where `J_s` indexes the facets
+        missing site `s`. For the divergence-free construction add `n-1`.
         """
-        n = len(data)
-        if n == 0:
-            return 0
-        widest = max(self.m - len(self.active_facets(p)) for p in data.points)
-        return n - 1 + widest
+        from ._interpolation import degree_bound
+        return degree_bound(self, data, 0, divergence_free)
 
-    def lagrange_interpolant(self, data: 'InterpolationData', direction=None) -> VectorField:
-        r"""The explicit tangential interpolant of the constructive proof.
+    def lagrange_interpolant(self, data: 'InterpolationData', direction=None, *,
+                             divergence_free: bool = False) -> VectorField:
+        r"""Construct an exact tangential interpolant for compatible, distinct sites.
 
-        With `\lambda_s = \langle a, x_s\rangle` pairwise distinct,
-
-        .. math::
-
-            \xi = \sum_s L_s W_s u_s, \qquad
-            L_s = \prod_{r \ne s}\frac{\langle a, x\rangle - \lambda_r}{\lambda_s - \lambda_r},
-            \qquad W_s = \prod_{i \in J_s} \frac{h_i}{h_i(x_s)} .
-
-        Each summand is tangential -- it vanishes on the facets that miss `x_s`
-        and points along a constant admissible direction on the others -- so the
-        sum is a certificate that compatible data are interpolable.  The degree
-        is at most :meth:`interpolation_degree_bound`.
-
-        ``direction`` overrides the automatic choice of `a`; it must separate the
-        sample points.
+        Each cardinal polynomial is multiplied by the normalized product of
+        facets missing its site. With ``divergence_free=True`` (`d \ge 2`),
+        the squared cardinal and a skew-symmetric matrix potential give a
+        divergence-free field. Both constructions satisfy
+        :meth:`interpolation_degree_bound`. An optional projection direction
+        must give distinct scalar coordinates at the sites.
         """
-        if not self.is_compatible(data):
-            raise ValueError('the data are not compatible with the boundary: some '
-                             'prescribed velocity is not tangent to an incident facet '
-                             '(see is_compatible / residual_floor)')
-        points = [[_to_field(c, self.K) for c in p] for p in data.points]
-        if len({tuple(p) for p in points}) != len(points):
-            raise ValueError('sample points must be distinct')
-
-        a = self._separating_direction(points) if direction is None else \
-            [_to_field(c, self.K) for c in direction]
-        lambdas = [sum(a[q] * p[q] for q in range(self.d)) for p in points]
-        if len(set(lambdas)) != len(lambdas):
-            raise ValueError('the given direction does not separate the sample points')
-
-        linear = sum(a[q] * self.x[q] for q in range(self.d))
-        total = [self.S.zero()] * self.d
-        for s, (point, velocity) in enumerate(zip(points, data.velocities)):
-            L = self.S.one()
-            for r in range(len(points)):
-                if r == s:
-                    continue
-                L *= (linear - lambdas[r]) / (lambdas[s] - lambdas[r])
-            W = self.S.one()
-            for i in range(self.m):
-                value = self.evaluate_facets(point)[i]
-                if value != 0:
-                    W *= self.facet_polynomial(i) / value
-            weight = L * W
-            for q in range(self.d):
-                u_q = _to_field(velocity[q], self.K)
-                if u_q:
-                    total[q] += weight * u_q
-        return VectorField(vector(self.S, total), self.S)
-
-    def _separating_direction(self, points) -> List:
-        """A vector pairing the sample points to pairwise distinct values.
-
-        The excluded directions form finitely many proper hyperplanes, so a short
-        search over small integer vectors always succeeds; the coordinate
-        directions are tried first to keep the interpolant sparse.
-        """
-        candidates: List[List] = []
-        for q in range(self.d):
-            candidates.append([self.K.one() if r == q else self.K.zero()
-                               for r in range(self.d)])
-        for bound in range(1, 8):
-            for combo in itertools.product(range(-bound, bound + 1), repeat=self.d):
-                if max(abs(c) for c in combo) != bound:
-                    continue
-                candidates.append([self.K(c) for c in combo])
-        for candidate in candidates:
-            values = [sum(candidate[q] * p[q] for q in range(self.d)) for p in points]
-            if len(set(values)) == len(values):
-                return candidate
-        raise RuntimeError('no small integer direction separates the sample points')
+        from ._interpolation import lagrange_interpolant
+        return lagrange_interpolant(self, data, direction, 0, divergence_free)
 
     # -- fitting -----------------------------------------------------------
     def fit(self, data, k: int, *, method: str = 'restriction',
-            basis: Optional[VectorFieldModule] = None,
-            exact_ranks: bool = True, verbose: bool = False) -> FitReport:
+            basis: Optional[VectorFieldModule] = None, constraint=None,
+            exact_ranks: bool = True, vorticity=()) -> FitReport:
         r"""Least-squares fit at degree ``k``, with exact rank diagnostics.
 
         Solves `\min_c \|Ac - b\|^2` over the model space and reports
@@ -831,26 +610,26 @@ class ConvexPolyhedralDomain:
         and whether the minimiser is unique (`\operatorname{rank} A = \dim`).
 
         ``basis`` fits inside a prescribed subspace instead -- for instance the
-        divergence-free or harmonic subspace of the tangential model.
+        divergence-free or harmonic subspace of the tangential model. A named
+        differential subspace may also be selected directly via ``constraint``.
+        Planar scalar curl observations are pairs ``(point, omega)`` passed in
+        ``vorticity``. To fit curl alone, pass an empty velocity dataset.
         """
-        from .fit import fit_vf, evaluation_matrix
+        if basis is not None and constraint is not None:
+            raise ValueError('supply either a basis or a differential constraint')
+        model = self.basis(k, method=method, constraint=constraint) if basis is None else list(basis)
+        return _fit_basis(self, data, k, model, vorticity=vorticity, exact_ranks=exact_ranks)
 
-        data = _as_data(data)
-        model = self.tangential_basis(k, method=method) if basis is None else basis
-        dimension = len(model)
-        if dimension == 0:
-            zero = VectorField(vector(self.S, [self.S.zero()] * self.d), self.S)
-            residual = float(sum(float(c) ** 2 for u in data.velocities for c in u))
-            return FitReport(k, 0, 0, 0 if residual == 0 else 1, residual, zero, True)
+    def select_degree(self, data, degrees, *, method='restriction', constraint=None):
+        """Return (best degree, scores) by leaving out one velocity observation at a time."""
+        from .degree_selection import select_degree
 
-        design, rhs, exact = evaluation_matrix(model, data.points, data.velocities,
-                                               base_field=self.K, exact=exact_ranks)
-        rank = design.rank()
-        augmented = design.augment(rhs.column()).rank()
+        return select_degree(self, data, degrees, method=method, constraint=constraint)
 
-        field, residual = fit_vf(self.arrangement, data.as_dict(), model, verbose=verbose)
-        return FitReport(k, dimension, int(rank), int(augmented), float(residual),
-                         field, bool(exact))
+    def fit_to_tolerance(self, data, tolerance, *, method='restriction', max_degree=None, exact=None):
+        """Fit at the least degree attaining the requested velocity SSE."""
+        from .degree_selection import fit_to_tolerance
+        return fit_to_tolerance(self, data, tolerance, method=method, max_degree=max_degree, exact=exact)
 
     def fit_table(self, data, scenarios: Iterable[Tuple[int, int]], *,
                   method: str = 'restriction') -> List[FitReport]:
@@ -858,33 +637,32 @@ class ConvexPolyhedralDomain:
 
         Reproduces the paper's rank tables in one call.
         """
-        data = _as_data(data)
-        return [self.fit(data.head(n), k, method=method) for k, n in scenarios]
+        data = InterpolationData.from_pairs(data)
+        return [self.fit(data[:n], k, method=method) for k, n in scenarios]
 
     # -- differential constraints -----------------------------------------
-    def constrained_basis(self, k: int, constraint: str, *,
-                          method: str = 'restriction') -> VectorFieldModule:
+    def basis(self, k: int, method: str = 'restriction', *, constraint=None) -> VectorFieldModule:
         """A basis of the tangential fields annihilated by a differential operator.
 
         ``constraint`` is one of ``'tangential'``, ``'divergence-free'``,
         ``'curl-free'`` (planar only) or ``'harmonic'``.  These are vector
         spaces, not `R`-submodules, so the result is a basis rather than a
-        generating set.
+        generating set. A callable may also specify a linear operator returning
+        a scalar polynomial or a VectorField of polynomial components.
         """
-        base = self.tangential_basis(k, method=method)
-        key = constraint.lower().replace('_', '-')
-        if key in ('tangential', 'none'):
+        base = self._tangential_basis(k, method=method)
+        if callable(constraint):
+            return base.differential_kernel(constraint)
+        if constraint in (None, 'tangential'):
             return base
-        if len(base) == 0:
-            return base
-        if key in ('divergence-free', 'div-free', 'divfree'):
-            return base.divergence_free().vector_basis()
-        if key in ('curl-free', 'rotation-free', 'rotfree', 'irrotational'):
+        if constraint == 'divergence-free':
+            return base.divergence_free()
+        if constraint == 'curl-free':
             if self.d != 2:
                 raise NotImplementedError('the scalar curl constraint is planar only')
-            return base.curl_free().vector_basis()
-        if key == 'harmonic':
-            return base.harmonic().vector_basis()
+            return base.curl_free()
+        if constraint == 'harmonic':
+            return base.harmonic()
         raise ValueError(f'unknown constraint {constraint!r}')
 
     def stream_function_basis(self, k: int) -> VectorFieldModule:
@@ -896,24 +674,32 @@ class ConvexPolyhedralDomain:
         `\nabla^\perp \psi = (\partial_2\psi, -\partial_1\psi)`.  Hence the
         dimension is `\binom{k+3-m}{2}`.
 
-        This is far cheaper than intersecting the kernel of the divergence with
-        the tangential model, and it produces the same space; the notebook uses
-        it as an independent check on
-        :meth:`constrained_basis` with ``'divergence-free'``.
+        The product formula applies when the boundary is connected. On the
+        whole plane constants in the potential give the zero field. On a
+        strip the potential can take different constants on its two edges,
+        supplying one additional constant field along the strip.
         """
         if self.d != 2:
             raise NotImplementedError('the stream-function construction is planar only')
-        top = k + 1 - self.m
-        if top < 0:
-            return VectorFieldModule([])
         B = self.facet_product()
-        x, y = self.x[0], self.x[1]
-        gens = []
-        for exps in _monomial_exponents(top, 2):
-            psi = B * self._monomial(exps)
-            gens.append(VectorField(vector(self.S, [psi.derivative(y), -psi.derivative(x)]),
-                                    self.S))
-        return VectorFieldModule(gens)
+        top = k + 1 - self.m
+        potentials = [B * self._monomial(e) for e in _monomial_exponents(top, 2)
+                      if self.m or any(e)]
+        modes = self._parallel_trace_modes(k)
+        if modes:
+            h = self.facet_polynomial(0)
+            potentials.extend(h ** j for j in range(1, modes + 1))
+        x, y = self.x
+        return VectorFieldModule([
+            VectorField(vector(self.S, [psi.derivative(y), -psi.derivative(x)]), self.S)
+            for psi in potentials
+        ])
+
+    def _parallel_trace_modes(self, k):
+        """Independent nonconstant potential traces on distinct parallel walls."""
+        if self.m < 2 or self.facets[:, :2].rank() != 1:
+            return 0
+        return min(max(k + 1, 0), self.m - 1)
 
     def curl_free_kernel_field(self) -> VectorField:
         r"""`\nabla(B^2)` with `B = \prod_i h_i`: the explicit vorticity ambiguity.
@@ -934,11 +720,14 @@ class ConvexPolyhedralDomain:
                                            for q in range(self.d)]), self.S)
 
     def stream_function_dimension(self, k: int) -> int:
-        """`\\binom{k+3-m}{2}`, with the zero convention of the paper."""
+        """Dimension of the stream-function basis, including the plane and strips."""
         if self.d != 2:
             raise NotImplementedError('the stream-function construction is planar only')
+        if k < 0:
+            return 0
         r = k + 3 - self.m
-        return int(binomial(r, 2)) if r >= 2 else 0
+        products = int(binomial(r, 2)) if r >= 2 else 0
+        return products - int(self.m == 0) + self._parallel_trace_modes(k)
 
     # -- boundary diagnostics ---------------------------------------------
     def boundary_leakage(self, field, samples_per_facet: int = 120, seed=None):
@@ -947,17 +736,14 @@ class ConvexPolyhedralDomain:
         A tangential field leaks only at the level of floating-point error, so
         this is the numerical counterpart of the exact test
         :meth:`is_tangential`.  For `d = 2` the samples are equally spaced along
-        each edge; for `d \ge 3` they are drawn uniformly at random from each
-        facet by rejection.
+        each edge; for `d \ge 3` they are random convex combinations of the
+        vertices on each facet.
         """
         points, normals = self.sample_boundary(samples_per_facet, seed=seed)
         if len(points) == 0:
             return points, normals, np.zeros(0)
-        values = np.array([
-            float(np.dot(self._evaluate_float(field, p), n))
-            for p, n in zip(points, normals)
-        ])
-        return points, normals, np.abs(values)
+        velocities = self.evaluate(field, points)
+        return points, normals, np.abs(np.einsum('ij,ij->i', velocities, normals))
 
     def sample_boundary(self, samples_per_facet: int = 120, seed=None):
         """Boundary sample points with their outward unit normals."""
@@ -966,65 +752,96 @@ class ConvexPolyhedralDomain:
         if self.m == 0:
             return np.zeros((0, self.d)), np.zeros((0, self.d))
         rng = _rng(seed)
-        vertices = self.vertices()
+        vertices = self.vertices(exact=True)
         points, normals = [], []
-        for i in range(self.m):
-            row = [float(c) for c in self.facets.row(i)]
-            normal = np.asarray(row[:self.d], dtype=float)
-            norm = np.linalg.norm(normal)
-            if norm == 0:
-                continue
-            unit = normal / norm
-            on_facet = [v for v in vertices
-                        if abs(float(np.dot(np.asarray(v, dtype=float), normal)) + row[self.d]) < 1e-9]
+        for row in self.facets.rows():
+            on_facet = [v for v in vertices if self._vertex_on_facet(v, row)]
             if len(on_facet) < self.d:
                 continue
-            facet_points = _sample_facet(np.asarray(on_facet, dtype=float),
-                                         samples_per_facet, rng)
-            for p in facet_points:
-                points.append(p)
-                normals.append(unit)
+            # Scaling in the coefficient field also handles large integer normals.
+            scale = max(abs(c) for c in row[:-1])
+            normal = np.asarray([float(c / scale) for c in row[:-1]])
+            unit = normal / np.linalg.norm(normal)
+            samples = _sample_facet(np.asarray(on_facet, dtype=float), samples_per_facet, rng)
+            points.extend(samples)
+            normals.extend([unit] * len(samples))
         if not points:
             return np.zeros((0, self.d)), np.zeros((0, self.d))
         return np.asarray(points, dtype=float), np.asarray(normals, dtype=float)
 
-    def vertices(self) -> List[Tuple[float, ...]]:
-        """The vertices of `\\mathcal P`, computed from the facets if unknown."""
-        cached = getattr(self, '_vertices', None)
-        if cached is not None:
-            return [tuple(float(c) for c in v) for v in cached]
-        found = []
-        for combo in itertools.combinations(range(self.m), self.d):
-            sub = matrix(self.K, [list(self.facets.row(i))[:self.d] for i in combo])
-            if sub.rank() < self.d:
-                continue
-            rhs = vector(self.K, [-self.facets[i, self.d] for i in combo])
-            candidate = sub.solve_right(rhs)
-            if self.contains(candidate):
-                key = tuple(candidate)
-                if key not in {tuple(v) for v in found}:
-                    found.append(candidate)
-        ordered = [tuple(float(c) for c in v) for v in found]
-        if self.d == 2 and len(ordered) > 2:
-            centre = np.mean(np.asarray(ordered, dtype=float), axis=0)
-            ordered.sort(key=lambda p: float(np.arctan2(p[1] - centre[1], p[0] - centre[0])))
-        return ordered
+    def _vertex_on_facet(self, vertex, row):
+        terms = [a * x for a, x in zip(row[:-1], vertex)]
+        value = sum(terms, row[-1])
+        if self.K.is_exact():
+            return value == 0
+        # Account only for rounding in the dot product on an inexact domain.
+        scale = sum(map(abs, terms), abs(row[-1]))
+        return abs(value) <= (self.d + 1) * np.finfo(float).eps * scale
+
+    def vertices(self, *, exact=False) -> List[Tuple]:
+        """Extreme points, as floats by default or as coefficient-field coordinates.
+
+        Use ``exact=True`` to retain rational distinctions below floating-point
+        precision. A nonpointed polyhedron has no extreme points.
+        """
+        if not hasattr(self, '_vertices'):
+            from sage.geometry.polyhedron.constructor import Polyhedron
+
+            ieqs = [[-row[-1], *(-a for a in row[:-1])] for row in self.facets.rows()]
+            if ieqs:
+                hull = Polyhedron(ieqs=ieqs, base_ring=self.K)
+                # Sage includes lineality representatives in its V-description.
+                # A polyhedron containing a line has no extreme points.
+                vertices = [] if hull.n_lines() else [tuple(v) for v in hull.vertices()]
+            else:
+                vertices = []
+            if self.d == 2 and len(vertices) > 2:
+                centre = [sum(c) / len(vertices) for c in zip(*vertices)]
+                vertices.sort(key=lambda p: np.arctan2(float(p[1] - centre[1]),
+                                                       float(p[0] - centre[0])))
+            elif self.d > 2:
+                # Preserve input facet order for seeds on ordinary simple polytopes.
+                rows = self.facets.rows()
+                vertices.sort(key=lambda v: tuple(i for i, row in enumerate(rows)
+                                                  if self._vertex_on_facet(v, row)))
+            self._vertices = vertices
+        if exact:
+            return list(self._vertices)
+        return [tuple(float(c) for c in v) for v in self._vertices]
 
     def _evaluate_float(self, field, point) -> np.ndarray:
         return evaluate_affine_field(field, point, self.x, self.x0)
 
     def evaluate_exact(self, field, point) -> List:
         """Evaluate an affine field at ``point`` over the base field."""
-        substitution = {self.x[q]: _to_field(point[q], self.K) for q in range(self.d)}
-        substitution[self.x0] = self.K.one()
-        return [self.K(c.subs(substitution)) for c in list(field)[:self.d]]
+        if len(point) != self.d:
+            raise ValueError(f'expected {self.d} coordinates per point')
+        coordinates = tuple(_exact_scalar_in_field(c, self.K) for c in point)
+        chart = coordinates + (self.K.one(),)
+        components = list(field)[:self.d]
+        if len(components) != self.d:
+            raise ValueError(f'expected {self.d} field components')
+        if all(hasattr(c, 'monomial_coefficients') for c in components):
+            return [self.K(c(*chart[:c.parent().ngens()])) for c in components]
+        substitution = dict(zip((*self.x, self.x0), chart))
+        return [self.K(c.subs(substitution)) for c in components]
 
     def evaluate(self, field, points) -> np.ndarray:
         """Evaluate an affine field at one point or at many."""
-        pts = np.atleast_2d(np.asarray(points, dtype=float))
-        if pts.shape[0] == 0:
+        pts = np.asarray(points, dtype=float)
+        if pts.ndim == 1 and not pts.size:
             return np.zeros((0, self.d))
-        tables = [coefficient_table(c, self.d) for c in list(field)[:self.d]]
+        pts = np.atleast_2d(pts)
+        if pts.ndim != 2 or pts.shape[1] != self.d:
+            raise ValueError(f'expected points with {self.d} coordinates')
+        if not len(pts):
+            return np.zeros((0, self.d))
+        components = list(field)[:self.d]
+        if len(components) != self.d:
+            raise ValueError(f'expected {self.d} field components')
+        if not all(hasattr(c, 'monomial_coefficients') for c in components):
+            return np.array([self._evaluate_float(components, p) for p in pts])
+        tables = [coefficient_table(c, self.d) for c in components]
         return np.column_stack([evaluate_terms(t, pts) for t in tables])
 
     # -- display -----------------------------------------------------------
@@ -1039,39 +856,40 @@ class ConvexPolyhedralDomain:
 # ----------------------------------------------------------------------------
 # module-level helpers
 # ----------------------------------------------------------------------------
-def _clear_denominators(row, base_field):
-    """Scale a facet row to coprime integers, preserving its sign."""
-    if base_field is not QQ:
-        return row
-    from sage.arith.functions import lcm
-    from sage.arith.misc import gcd
+def _hull_facets(vertices, base_field, max_denominator):
+    """Supporting outward inequalities and distinct extreme points in input order."""
+    from sage.geometry.polyhedron.constructor import Polyhedron
 
-    scale = 1
-    for c in row:
-        if c:
-            scale = lcm(scale, c.denominator())
-    scaled = [c * scale for c in row]
-    common = 0
-    for c in scaled:
-        if c:
-            common = abs(c.numerator()) if common == 0 else gcd(common, abs(c.numerator()))
-    if common == 0:
-        common = 1
-    return [QQ(c.numerator() // common) for c in scaled]
+    points = [tuple(_to_field(c, base_field, max_denominator) for c in v) for v in vertices]
+    if not points or not points[0] or any(len(p) != len(points[0]) for p in points):
+        raise ValueError('vertices must be nonempty coordinate tuples of one dimension')
+    d = len(points[0])
+    if len(points) <= d:
+        raise ValueError(f'need at least {d + 1} vertices in dimension {d}')
+    if d == 1:
+        lo, hi = min(p[0] for p in points), max(p[0] for p in points)
+        if lo == hi:
+            raise ValueError('an interval needs two distinct endpoints')
+        return [[-1, lo], [1, -hi]], [(lo,), (hi,)]
 
-
-def _hyperplane_through(points, base_field, d):
-    r"""The exact affine equation `(\alpha, \ell)` of the hyperplane through ``points``.
-
-    Returns ``None`` when the points are affinely dependent, which happens for
-    the extra simplices a triangulated facet of a higher-dimensional hull is cut
-    into -- those repeat a hyperplane already found, so skipping them is safe.
-    """
-    rows = [list(p) + [base_field.one()] for p in points]
-    kernel = matrix(base_field, rows).right_kernel().matrix()
-    if kernel.nrows() != 1:
-        return None
-    return list(kernel.row(0))
+    # Compute the hull exactly, lifting inexact inputs by their actual binary values.
+    ring = base_field if base_field.is_exact() else QQ
+    coords = points if ring is base_field else [
+        tuple(_exact_scalar_in_field(x, ring) for x in p) for p in points]
+    hull = Polyhedron(vertices=coords, base_ring=ring)
+    if hull.dim() != d:
+        raise ValueError('convex hull construction failed; check for degeneracy')
+    extreme_coordinates = {tuple(v) for v in hull.vertices()}
+    rows = []
+    for h in hull.inequalities():
+        row = [-a for a in h[1:]] + [-h[0]]
+        if ring is not base_field:
+            # A primitive integer normal for binary data can be enormous.
+            scale = max(abs(a) for a in row[:-1])
+            row = [base_field(a / scale) for a in row]
+        rows.append(row)
+    extremes = list(dict.fromkeys(p for p, c in zip(points, coords) if c in extreme_coordinates))
+    return rows, extremes
 
 
 def _sample_facet(facet_vertices: np.ndarray, count: int, rng,
@@ -1085,6 +903,10 @@ def _sample_facet(facet_vertices: np.ndarray, count: int, rng,
     will not take as a size.
     """
     count = int(count)
+    if count < 0:
+        raise ValueError("sample count must be nonnegative")
+    if count == 0:
+        return facet_vertices[:0].copy()
     if facet_vertices.shape[0] == 1:
         return facet_vertices.copy()
     if facet_vertices.shape[0] == 2:
@@ -1092,14 +914,3 @@ def _sample_facet(facet_vertices: np.ndarray, count: int, rng,
         return np.outer(1 - ts, facet_vertices[0]) + np.outer(ts, facet_vertices[1])
     weights = rng.dirichlet(np.ones(facet_vertices.shape[0]), size=count)
     return weights @ facet_vertices
-
-
-def _as_data(data) -> InterpolationData:
-    """Accept an :class:`InterpolationData`, a dict, or a list of pairs."""
-    if isinstance(data, InterpolationData):
-        return data
-    if isinstance(data, dict):
-        items = list(data.items())
-    else:
-        items = [tuple(item) for item in data]
-    return InterpolationData([tuple(p) for p, _ in items], [tuple(u) for _, u in items])

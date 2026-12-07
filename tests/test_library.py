@@ -4,6 +4,14 @@ from sage.all import QQ, matrix
 from hyperplane_arrangements import library
 from hyperplane_arrangements.library import braid, type_B, type_D, shi, catalan, linial, ish
 
+
+def test_classical_arrangements_when_named_hyperplanes_coincide():
+    from sage.all import GF
+
+    assert library.boolean_plus_diagonal(1).num_planes == 1
+    assert type_B(3, base_field=GF(2)).num_planes == 6
+    assert type_D(3, base_field=GF(2)).num_planes == 3
+
 def test_presets():
     A = braid(3)
     assert A.num_planes == 3
@@ -132,17 +140,17 @@ def test_paper_candidate_lists(factory, num_candidates, proper, height, generate
     assert len(G) == num_candidates
     assert all(A.is_in_DA(g.v) for g in G)
 
-    I = A.scaled_minor_ideal(G)
+    I = A.saito(G).scaled_minor_ideal()
     assert (not I.is_one()) is proper
     if proper:
-        assert A.scaled_minor_ideal_height(G) == height
-    assert A.candidate_generates(G) is generates
+        assert A.saito(G).scaled_minor_ideal_height() == height
+    assert A.saito(G).generates() is generates
 
 
 def test_four_generic_planes_certifies_minimal_spog():
     A, G = library.four_generic_planes()
-    res = A.check_generalized_saito(generators=G, verbose=False)
-    assert res['criterion_applies']
+    res = A.saito(G).check_generalized_saito(verify=True)
+    assert res['generates'] and res['is_proper']
     assert res['actually_generates']
     assert res['predicts_minimal_spog']
     # g_1 vanishes although its expected degree e - d_1 = 2 is positive
@@ -153,8 +161,8 @@ def test_four_generic_planes_certifies_minimal_spog():
 def test_boolean_non_reflexive_list_has_koszul_syzygies():
     A, G = library.boolean_non_reflexive_list()
     # rank of Syz(G) is p - ell = 2, but it needs the three Koszul generators
-    assert A.syzygy_matrix(G).nrows() == 3
-    defect = A.generation_defect(G, verbose=False)
+    assert A.saito(G).syzygy_matrix().nrows() == 3
+    defect = A.saito(G).generation_defect()
     assert not defect['generates']
     assert (defect['dimension'], defect['vdim']) == (0, 1)   # D(A)/E = S/m
 
@@ -164,14 +172,14 @@ def test_free_with_artificial_power_is_free_but_list_does_not_generate():
     assert bool(A.is_free)
     assert A.degrees() == [1, 1, 2]
     # d = (ell - 2) * k = 1 with k = |A| - ell = 1
-    assert A.scaled_minor_ideal(G) == A.S.ideal(A.v)
-    assert not A.generation_defect(G, verbose=False)['generates']
+    assert A.saito(G).scaled_minor_ideal() == A.S.ideal(A.v)
+    assert not A.saito(G).generation_defect()['generates']
 
 
 def test_global_height_pd_failure():
     A = library.global_height_pd_failure()
     assert A.n == 7 and A.num_planes == 9
-    report = A.local_height_pd_report(verbose=False)
+    report = A.saito().local_height_pd_report()
     assert report['global_pd'] == 2
     assert report['height'] == 3
     assert not report['global_bound_holds']      # ht = 3 < 4 = pd + 2

@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 from itertools import combinations
-from typing import Callable, Optional, Sequence, Tuple
+from operator import index
+from typing import Callable, List, Optional, Sequence, Tuple
 
 import numpy as np
-from matplotlib.colors import TwoSlopeNorm
-from matplotlib.patches import Polygon as PolygonPatch
 from matplotlib.path import Path as MplPath
 
 
@@ -32,14 +31,6 @@ def polygon_outline(vertices: Sequence[Sequence[float]]) -> np.ndarray:
     """Return polygon vertices with the first vertex repeated at the end."""
     poly = np.asarray(vertices, dtype=float)
     return np.vstack([poly, poly[0]])
-
-
-def plot_polygon(ax, vertices: Sequence[Sequence[float]], **kwargs) -> None:
-    """Draw a closed polygon outline on a Matplotlib axis."""
-    outline = polygon_outline(vertices)
-    style = {"color": "black", "linewidth": 1.5}
-    style.update(kwargs)
-    ax.plot(outline[:, 0], outline[:, 1], **style)
 
 
 def point_in_polygon(point: Sequence[float], vertices: Sequence[Sequence[float]]) -> bool:
@@ -83,6 +74,9 @@ def sample_random_points_in_polygon(
     ``seed`` may also be a NumPy ``Generator``, which is then drawn from directly.
     """
     vertices = np.asarray(vertices, dtype=float)
+    n_points = index(n_points)
+    if n_points < 0:
+        raise ValueError("n_points must be nonnegative")
     rng = _rng(seed)
     mins = vertices.min(axis=0)
     maxs = vertices.max(axis=0)
@@ -106,7 +100,40 @@ def sample_random_points_in_polygon(
 
     if len(points) < n_points:
         raise RuntimeError(f"Only sampled {len(points)} of {n_points} requested points inside the polygon.")
-    return np.asarray(points, dtype=float)
+    return np.asarray(points, dtype=float).reshape(-1, 2)
+
+
+def coefficient_table(polynomial, n_spatial: int) -> List[Tuple[float, Tuple[int, ...]]]:
+    """``[(coefficient, spatial exponents)]`` for fast repeated evaluation.
+
+    The homogenising variable is dropped, which is the same as setting it to 1:
+    an affine field never involves it with a positive exponent.
+    """
+    terms = []
+    for exps, coefficient in polynomial.monomial_coefficients().items():
+        # Univariate Sage rings index monomials by degree instead of an exponent tuple.
+        powers = (exps,) if not hasattr(exps, '__iter__') else exps[:n_spatial]
+        terms.append((float(coefficient), tuple(int(e) for e in powers)))
+    return terms
+
+
+def evaluate_terms(terms, points: np.ndarray) -> np.ndarray:
+    """Evaluate a :func:`coefficient_table` on an ``(N, d)`` array of points.
+
+    Substituting through Sage once per point dominates the cost as soon as a
+    notebook evaluates a field on a plotting grid -- tens of thousands of calls
+    into the symbolic layer for a polynomial with a handful of terms.  Reading
+    the coefficients out once and evaluating with NumPy turns that into a few
+    array operations per term.
+    """
+    out = np.zeros(points.shape[0], dtype=float)
+    for coefficient, exps in terms:
+        term = np.full(points.shape[0], coefficient, dtype=float)
+        for q, e in enumerate(exps):
+            if e:
+                term = term * points[:, q] ** e
+        out += term
+    return out
 
 
 def evaluate_affine_field(vf, point: Sequence[float], variables, chart=None) -> np.ndarray:
@@ -121,7 +148,8 @@ def evaluate_affine_field(vf, point: Sequence[float], variables, chart=None) -> 
     subs = {variables[q]: float(point[q]) for q in range(d)}
     if chart is not None:
         subs[chart] = 1
-    return np.array([float(comp.subs(subs)) for comp in list(vf)[:d]], dtype=float)
+    return np.array([float(comp.subs(subs) if hasattr(comp, 'subs') else comp)
+                     for comp in list(vf)[:d]], dtype=float)
 
 
 def evaluate_planar_field(A, vf, point: Sequence[float]) -> np.ndarray:
@@ -130,10 +158,35 @@ def evaluate_planar_field(A, vf, point: Sequence[float]) -> np.ndarray:
     return evaluate_affine_field(vf, point, gens[:2], gens[2] if len(gens) > 2 else None)
 
 
+def _planar_points(points):
+    pts = np.asarray(points, dtype=float)
+    if pts.ndim == 1 and pts.size == 0:
+        return pts.reshape(0, 2)
+    pts = np.atleast_2d(pts)
+    if pts.ndim != 2 or pts.shape[1] != 2:
+        raise ValueError("expected planar points of shape (n, 2)")
+    return pts
+
+
+def _planar_values(component, gens, points):
+    # Restrict the cone coordinate to one. Numeric coefficients often live in
+    # an RDF polynomial ring with the same variables as the arrangement's QQ ring.
+    if (len(gens) in (2, 3) and hasattr(component, 'monomial_coefficients')
+            and component.parent().variable_names() == tuple(str(g) for g in gens)):
+        return evaluate_terms(coefficient_table(component, 2), points)
+    if not hasattr(component, 'subs'):
+        return np.full(len(points), float(component))
+    # Symbolic expressions and fields with extra coordinates retain Sage's
+    # substitution semantics (only the third variable is fixed by this chart).
+    chart = {gens[2]: 1} if len(gens) > 2 else {}
+    return np.asarray([float(component.subs({**chart, gens[0]: x, gens[1]: y}))
+                       for x, y in points])
+
+
 def evaluate_planar_field_batch(A, vf, points: Sequence[Sequence[float]]) -> np.ndarray:
-    """Evaluate a 2-D affine vector field at many points."""
-    pts = np.atleast_2d(np.asarray(points, dtype=float))
-    return np.array([evaluate_planar_field(A, vf, pt) for pt in pts], dtype=float)
+    """Evaluate both velocity components on a batch with the cone chart fixed to one."""
+    pts = _planar_points(points)
+    return np.column_stack([_planar_values(vf[q], A.S.gens(), pts) for q in range(2)])
 
 
 def evaluate_planar_vorticity(A, vf, point: Sequence[float]) -> float:
@@ -151,17 +204,10 @@ def evaluate_planar_vorticity_batch(A, vf, points: Sequence[Sequence[float]]) ->
     """
     from sage.all import diff
 
-    pts = np.atleast_2d(np.asarray(points, dtype=float))
+    pts = _planar_points(points)
     gens = A.S.gens()
-    x, y = gens[0], gens[1]
-    curl = diff(vf[1], x) - diff(vf[0], y)
-    tail = {gens[2]: 1} if len(gens) > 2 else {}
-    out = np.empty(pts.shape[0], dtype=float)
-    for i, pt in enumerate(pts):
-        subs = {x: float(pt[0]), y: float(pt[1])}
-        subs.update(tail)
-        out[i] = float(curl.subs(subs))
-    return out
+    curl = diff(vf[1], gens[0]) - diff(vf[0], gens[1])
+    return _planar_values(curl, gens, pts)
 
 
 def grid_inside_polygon(
@@ -193,85 +239,45 @@ def field_on_grid(
     vx = np.full(xx.shape, np.nan, dtype=float)
     vy = np.full(xx.shape, np.nan, dtype=float)
     valid_points = np.column_stack((xx[mask], yy[mask]))
-    values = evaluator(valid_points)
-    vx[mask] = values[:, 0]
-    vy[mask] = values[:, 1]
+    if len(valid_points):
+        values = evaluator(valid_points)
+        vx[mask] = values[:, 0]
+        vy[mask] = values[:, 1]
     speed = np.hypot(vx, vy)
     return vx, vy, speed
 
 
-def plot_stream_panel(
-    ax,
-    vertices: Sequence[Sequence[float]],
-    xs: Sequence[float],
-    ys: Sequence[float],
-    mask: np.ndarray,
-    evaluator: Callable[[np.ndarray], np.ndarray],
-    title: str,
-    obs_points: Optional[Sequence[Sequence[float]]] = None,
-    obs_vectors: Optional[Sequence[Sequence[float]]] = None,
-    density: float = 1.05,
-) -> None:
-    """Plot clipped streamlines for a planar vector field on a polygon."""
-    vx, vy, speed = field_on_grid(evaluator, xs, ys, mask)
-    vx_masked = np.ma.array(vx, mask=~mask)
-    vy_masked = np.ma.array(vy, mask=~mask)
-    speed_masked = np.ma.array(speed, mask=~mask)
-
-    stream = ax.streamplot(
-        xs,
-        ys,
-        vx_masked,
-        vy_masked,
-        color=speed_masked,
-        cmap="viridis",
-        density=density,
-        linewidth=1.15,
-        arrowsize=0.9,
-    )
-    clip_patch = PolygonPatch(np.asarray(vertices, dtype=float), closed=True, facecolor="none", edgecolor="none")
-    ax.add_patch(clip_patch)
-    stream.lines.set_clip_path(clip_patch)
-    stream.arrows.set_clip_path(clip_patch)
-
-    plot_polygon(ax, vertices)
-    if obs_points is not None and obs_vectors is not None:
-        pts = np.asarray(obs_points, dtype=float)
-        vecs = np.asarray(obs_vectors, dtype=float)
-        ax.quiver(pts[:, 0], pts[:, 1], vecs[:, 0], vecs[:, 1], color="r")
-        sing_points = pts[(vecs**2).sum(axis=1) < 1e-10]
-        if len(sing_points) > 0:
-            ax.scatter(sing_points[:, 0], sing_points[:, 1], marker="*", c="r", s=100)
-    ax.set_title(title)
-    ax.set_aspect("equal")
-    ax.set_xticks([])
-    ax.set_yticks([])
-    ax.set_frame_on(False)
+def _polygon_geometry(vertices):
+    """Ordered vertices, nonzero edges and twice the oriented polygon area."""
+    verts = np.asarray(vertices, dtype=float)
+    if verts.ndim != 2 or verts.shape[1] != 2 or not np.isfinite(verts).all():
+        raise ValueError("vertices must be finite planar coordinates")
+    # Accept explicitly closed polygons and repeated successive vertices.
+    if len(verts):
+        verts = verts[np.any(verts != np.roll(verts, -1, axis=0), axis=1)]
+    if len(verts) < 3:
+        raise ValueError("need at least three vertices for a polygon")
+    edges = np.roll(verts, -1, axis=0) - verts
+    local = verts - verts[0]
+    area2 = np.sum(local[:, 0] * edges[:, 1] - local[:, 1] * edges[:, 0])
+    if area2 == 0:
+        raise ValueError("polygon vertices must be non-collinear and enclose area")
+    return verts, edges, area2
 
 
 def boundary_samples(vertices: Sequence[Sequence[float]], samples_per_edge: int = 120):
-    """Sample boundary points, outward normals, and normalized arclengths."""
-    vertices = np.asarray(vertices, dtype=float)
-    points = []
-    normals = []
-    edge_s = []
-    edge_lengths = np.linalg.norm(np.roll(vertices, -1, axis=0) - vertices, axis=1)
-    cumulative = np.concatenate(([0.0], np.cumsum(edge_lengths)))
-    total_length = cumulative[-1]
-
-    for i in range(len(vertices)):
-        p0 = vertices[i]
-        p1 = vertices[(i + 1) % len(vertices)]
-        tangent = p1 - p0
-        normal = np.array([tangent[1], -tangent[0]], dtype=float)
-        normal /= np.linalg.norm(normal)
-
-        for s in np.linspace(0.0, 1.0, samples_per_edge, endpoint=False):
-            points.append((1.0 - s) * p0 + s * p1)
-            normals.append(normal)
-            edge_s.append((cumulative[i] + s * edge_lengths[i]) / total_length)
-
-    return np.asarray(points, dtype=float), np.asarray(normals, dtype=float), np.asarray(edge_s, dtype=float)
+    """Sample points, outward unit normals, and arclength in input traversal order."""
+    verts, edges, area2 = _polygon_geometry(vertices)
+    count = index(samples_per_edge)
+    if count < 0:
+        raise ValueError("samples_per_edge must be nonnegative")
+    lengths = np.linalg.norm(edges, axis=1)
+    normals = np.sign(area2) * np.column_stack((edges[:, 1], -edges[:, 0])) / lengths[:, None]
+    t = np.linspace(0, 1, count, endpoint=False)
+    points = verts[:, None, :] + t[None, :, None] * edges[:, None, :]
+    cumulative = np.r_[0., np.cumsum(lengths)]
+    arclength = (cumulative[:-1, None] + lengths[:, None] * t) / cumulative[-1]
+    return points.reshape(-1, 2), np.repeat(normals, count, axis=0), arclength.ravel()
 
 
 def monomial_exponents(degree: int, dimension: int = 2):
@@ -320,9 +326,12 @@ def velocity_design_matrix(points: Sequence[Sequence[float]], degree: int) -> np
 
 def fit_unconstrained_polynomial(points, vectors, degree: int) -> np.ndarray:
     """Fit an unconstrained bivariate polynomial vector field by least squares."""
-    design = velocity_design_matrix(points, degree)
-    rhs = np.asarray(vectors, dtype=float).reshape(-1)
-    return np.linalg.lstsq(design, rhs, rcond=None)[0]
+    mon = monomial_matrix(points, degree)
+    rhs = np.asarray(vectors, dtype=float).reshape(-1, 2)
+    # The old block-diagonal design had twice as many rows and columns.
+    cutoff = 2 * max(mon.shape) * np.finfo(float).eps
+    coeffs = np.linalg.lstsq(mon, rhs, rcond=cutoff)[0]
+    return coeffs.T.ravel()
 
 
 def evaluate_polynomial_field(coeffs, points, degree: int) -> np.ndarray:
@@ -338,56 +347,33 @@ def vorticity_on_grid(evaluator: Callable[[np.ndarray], np.ndarray], xs, ys, mas
     xx, yy = np.meshgrid(xs, ys)
     vort = np.full(xx.shape, np.nan, dtype=float)
     valid_points = np.column_stack((xx[mask], yy[mask]))
-    vort[mask] = evaluator(valid_points)
+    if len(valid_points):
+        vort[mask] = evaluator(valid_points)
     return vort
 
 
-def plot_vorticity_panel(
-    ax,
-    vertices,
-    xs,
-    ys,
-    mask,
-    evaluator,
-    title: str,
-    obs_points=None,
-    obs_values=None,
-    norm=None,
-    cmap: str = "RdBu_r",
-):
-    """Plot scalar vorticity contours clipped to a polygon."""
-    vort = vorticity_on_grid(evaluator, xs, ys, mask)
-    vort_masked = np.ma.array(vort, mask=~mask)
+def rk4_trajectories(velocity, seeds, t_end: float, step: float, stop=None) -> np.ndarray:
+    """Integrate particles in a steady field by the classical Runge-Kutta method.
 
-    if norm is None:
-        vmax = np.ma.abs(vort_masked).max()
-        if vmax == 0:
-            vmax = 1.0
-        norm = TwoSlopeNorm(vmin=-vmax, vcenter=0.0, vmax=vmax)
-
-    cf = ax.contourf(xs, ys, vort_masked, levels=50, cmap=cmap, norm=norm, extend="both")
-    ax.contour(xs, ys, vort_masked, levels=10, colors="black", linewidths=0.5, alpha=0.3)
-    plot_polygon(ax, vertices)
-
-    if obs_points is not None and obs_values is not None:
-        ax.scatter(
-            obs_points[:, 0],
-            obs_points[:, 1],
-            c=obs_values,
-            cmap=cmap,
-            norm=norm,
-            s=40,
-            edgecolors="black",
-            linewidths=0.5,
-            zorder=3,
-        )
-
-    ax.set_title(title)
-    ax.set_aspect("equal")
-    ax.set_xticks([])
-    ax.set_yticks([])
-    ax.set_frame_on(False)
-    return cf
+    ``velocity`` maps an ``(N, d)`` array of positions to velocities.  The
+    result has shape ``(N, steps + 1, d)`` with ``steps = round(t_end / step)``.
+    ``stop`` maps positions to a boolean mask; a particle for which it is true
+    stays where it is from then on, which keeps particles that have left a
+    domain from being carried through a field that is meaningless outside.
+    """
+    points = np.array(seeds, dtype=float)
+    moving = np.ones(len(points), dtype=bool)
+    track = [points.copy()]
+    for _ in range(int(round(t_end / step))):
+        k1 = velocity(points)
+        k2 = velocity(points + 0.5 * step * k1)
+        k3 = velocity(points + 0.5 * step * k2)
+        k4 = velocity(points + step * k3)
+        points = points + np.where(moving[:, None], step / 6 * (k1 + 2 * k2 + 2 * k3 + k4), 0.0)
+        if stop is not None:
+            moving &= ~np.asarray(stop(points), dtype=bool)
+        track.append(points.copy())
+    return np.stack(track, axis=1)
 
 
 def sample_points_in_polyhedron(vertices, n: int, seed: Optional[int] = None) -> np.ndarray:
@@ -395,6 +381,9 @@ def sample_points_in_polyhedron(vertices, n: int, seed: Optional[int] = None) ->
     from scipy.spatial import Delaunay
 
     verts = np.asarray(vertices, dtype=float)
+    n = index(n)
+    if n < 0:
+        raise ValueError("n must be nonnegative")
     rng = _rng(seed)
     tri = Delaunay(verts)
     lo, hi = verts.min(0), verts.max(0)
@@ -402,52 +391,4 @@ def sample_points_in_polyhedron(vertices, n: int, seed: Optional[int] = None) ->
     while len(out) < n:
         batch = rng.uniform(lo, hi, size=(max(4 * n, 1024), 3))
         out.extend(batch[tri.find_simplex(batch) >= 0])
-    return np.asarray(out[:n], dtype=float)
-
-
-def pv_polyhedron_mesh(vertices):
-    """Create a PyVista triangular surface mesh for a convex 3-D polyhedron."""
-    from scipy.spatial import ConvexHull
-    import pyvista as pv
-
-    verts = np.asarray(vertices, dtype=float)
-    hull = ConvexHull(verts)
-    faces = []
-    for simplex in hull.simplices:
-        faces.extend([3, *simplex])
-    return pv.PolyData(verts, faces=faces)
-
-
-def add_arrows(plotter, origins, vectors, color="viridis", scale=1.0, scalar_name="speed", opacity=0.7, clim=None):
-    """Add a PyVista arrow-glyph layer."""
-    import pyvista as pv
-
-    origins = np.asarray(origins, dtype=float)
-    vectors = np.asarray(vectors, dtype=float)
-    speed = np.linalg.norm(vectors, axis=1)
-    cloud = pv.PolyData(origins)
-    cloud["vectors"] = vectors * scale
-    cloud[scalar_name] = speed
-    arrows = cloud.glyph(orient="vectors", scale="vectors", factor=1.0)
-    if isinstance(color, str) and color in ["viridis", "plasma", "coolwarm", "RdBu_r"]:
-        plotter.add_mesh(arrows, scalars=scalar_name, cmap=color, opacity=opacity, clim=clim, show_scalar_bar=False)
-    else:
-        plotter.add_mesh(arrows, color=color, opacity=opacity, show_scalar_bar=False)
-
-
-def add_observation_arrows(plotter, obs_dict, scale: float = 1.0) -> None:
-    """Overlay observation arrows in red and singular observations as red points."""
-    import pyvista as pv
-
-    pts = np.array(list(obs_dict.keys()), dtype=float)
-    vecs = np.array(list(obs_dict.values()), dtype=float)
-    speed_sq = (vecs**2).sum(axis=1)
-
-    nonzero = speed_sq > 1e-10
-    if nonzero.any():
-        add_arrows(plotter, pts[nonzero], vecs[nonzero], color="red", scale=scale, opacity=1.0)
-
-    singular = ~nonzero
-    if singular.any():
-        sing_cloud = pv.PolyData(pts[singular])
-        plotter.add_mesh(sing_cloud, color="red", point_size=100 * scale, render_points_as_spheres=True, opacity=0.5)
+    return np.asarray(out[:n], dtype=float).reshape(-1, 3)

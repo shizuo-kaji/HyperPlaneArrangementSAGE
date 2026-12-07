@@ -104,3 +104,30 @@ def test_vorticity_and_divergence_separate_the_two_derivative_pairs():
     stretch = _AnalyticFlow(_SQUARE, lambda x, y: (7 * x, -2 * y))
     assert stretch.divergence((0.4, 0.6)) == pytest.approx(5.0, abs=1e-5)
     assert stretch.vorticity((0.4, 0.6)) == pytest.approx(0.0, abs=1e-5)
+
+
+def test_convex_flow_respects_every_wall_and_corner_of_a_closed_polygon():
+    vertices = [(0, 0), (0.5, 0), (1, 0), (1, 1), (0, 1), (0, 0)]
+    flow = ConvexPolygonFlow(vertices, n_vortices=2, n_steps=0, seed=42)
+    for point in [(0, 0.5), (1, 0.5)]:
+        assert flow.velocity(point)[0] == pytest.approx(0, abs=1e-14)
+    for point in [(0.5, 0), (0.5, 1)]:
+        assert flow.velocity(point)[1] == pytest.approx(0, abs=1e-14)
+    for corner in _SQUARE:
+        assert np.array_equal(flow.velocity(corner), [0, 0])
+    vortex = flow.vortices[0]
+    assert np.array_equal(flow._rankine_velocity(vortex.center, vortex), [0, 0])
+
+
+def test_wall_and_oblique_corner_derivatives_use_feasible_stencils():
+    verts = [(0, 0), (2, 1), (1, 2)]
+    flow = _AnalyticFlow(verts, lambda x, y: (2*x + 3*y, 7*x - y))
+    for point in [(0, 0), (1, 0.5), (1, 0.5000000001), (2, 1)]:
+        assert flow.vorticity(point) == pytest.approx(4, abs=1e-8)
+        assert flow.divergence(point) == pytest.approx(1, abs=1e-8)
+    with pytest.raises(ValueError, match='outside'):
+        flow.vorticity((-1, 0))
+    with pytest.raises(ValueError, match='positive'):
+        flow.divergence((1, 1), h=0)
+    with pytest.raises(ValueError, match='convex'):
+        ConvexPolygonFlow([(0, 0), (2, 0), (0.5, 0.5), (2, 2), (0, 2)])

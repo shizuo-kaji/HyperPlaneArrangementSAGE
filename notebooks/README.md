@@ -1,108 +1,36 @@
-# Notebook Inventory
+# Worked notebooks
 
-## Table of Contents
+Start with **1** for hyperplane arrangements or **6** for field reconstruction. Each notebook runs from its first cell in a fresh kernel. [Installation](../README.md#installation)
 
-- [Canonical Notebooks](#canonical-notebooks)
-- [Generated Notebooks](#generated-notebooks)
-- [Conventions](#conventions)
-- [No duplication across notebooks](#no-duplication-across-notebooks)
-- [File Consolidation](#file-consolidation)
-- [Archived Experiments](#archived-experiments)
-- [Paper Figures](#paper-figures)
-- [Maintenance Notes](#maintenance-notes)
+## Hyperplane arrangements
 
-Use the SageMath kernel unless a notebook says otherwise. Notebooks should stay
-as demonstrations or bounded experiments; reusable helpers belong in
-`src/hyperplane_arrangements/`.
+| Order | Notebook | What to compute |
+| --- | --- | --- |
+| 1 | [Arrangement families and intersections](arrangements/arrangement_families.ipynb) | Construct named arrangements, examine their flats and characteristic polynomials, and vary the multiplicities of the four lines of $B_2$. |
+| 2 | [Chambers of planar arrangements](chambers/planar_chambers.ipynb) | Count chambers from crossings, find a configuration with that count, then certify the minimum by a lower bound. Explore larger searches and conditional bounds. |
+| 3 | [Logarithmic vector fields](arrangements/logarithmic_vector_fields.ipynb) | Compute generators and relations of $D(\mathcal A)$, and follow how deletion, restriction and the coefficient field affect them. |
+| 4 | [Saito’s generation criterion](arrangements/saito_criterion.ipynb) | Start with the determinant test for a basis. Use normalised minors and partial relations to test longer lists of candidates. |
+| 5 | [Close-to-free arrangements](arrangements/close_to_free.ipynb) | Apply deletion and restriction to examples in dimensions three and four and compare the resulting modules. |
 
-## Canonical Notebooks
+For the algebra route, read **1 → 3 → 4 → 5**. For real chamber counts, **2** can also be run on its own with a Python 3 kernel and Matplotlib. Its last section uses SageMath when available. Run the notebook from within the checkout to read the [reference counts](chambers/data/b2_reference_counts.csv), [search parameters](chambers/data/b2_7272_search.json) and [saved configurations](chambers/data/b2_7272_witnesses.json).
 
-The notebooks are grouped by subject: the arrangement notebooks sit at the top
-level, the minimal-region experiments in `region/`, and the vector-field
-reconstruction in `vectorfield/`.
+## Vector-field reconstruction
 
-**Logarithmic derivations and freeness** (top level)
+| Order | Notebook | What to compute |
+| --- | --- | --- |
+| 6 | [Planar interpolation](reconstruction/planar_interpolation.ipynb) | Build a tangential basis, check interpolation rank, and fit velocity or vorticity on convex and piecewise domains. |
+| 7 | [Planar flow benchmarks](reconstruction/planar_flow_benchmarks.ipynb) | Use the planar models on a Taylor–Green vortex, a Stommel-type gyre and a lid-driven cavity with different wall conditions. |
+| 8 | [Spatial reconstruction](reconstruction/spatial_reconstruction.ipynb) | Construct and evaluate a field on a tetrahedron, then compare reconstructions of the three-dimensional Taylor–Green vortex on a cube. |
+| 9 | [Experiments of the fitting paper](reconstruction/paper_experiments.ipynb) | Reproduce the tables and figures of *Piecewise Polynomial Fitting of Boundary-Tangent Vector Fields on Polyhedral Domains*: a step channel, a hexagonal ring, a vortex ring in an octahedron, a Stommel current in a pentagon and the basis construction times, with kernel, penalty and finite element baselines. |
 
-| Notebook | Kernel | Purpose |
-| :--- | :--- | :--- |
-| `LogarithmicVectorFieldsOfArrangements.ipynb` | SageMath | Broad reference tour: minimal generators, free resolutions, deletions, restrictions, finite fields, visualisation, the Ziegler pair, Edelman–Reiner. The Edelman–Reiner deletion surveys only run with `RUN_SLOW = True`. |
-| `Library_Demo.ipynb` | SageMath | Tour of the presets in `hyperplane_arrangements.library`: Coxeter and deformation arrangements, with factored characteristic polynomials. |
-| `B2_multi_arrangement.ipynb` | SageMath | Exponents of the $B_2$ multi-arrangement as the multiplicities vary. |
-| `Examples_NTF-2.ipynb` | SageMath | Examples of Chu, *Free resolution of the logarithmic derivation modules of close to free arrangements* (J. Algebr. Comb. 2025): deletion sweeps in dimensions 3 and 4. |
-| `Saito_criterion_examples.ipynb` | SageMath | Open-ended Saito / generalized-Saito sweeps and stress tests for $p = \ell$ and $p = \ell + 1$. |
-| `Scaled_minor_ideal_paper_examples.ipynb` | SageMath | The worked examples of the scaled-minor-ideal paper, each verified by an assertion. |
+After **6**, choose **7** for planar benchmarks or **8** for the extension to three dimensions. Notebook **9** stands on its own and compares its output with the published values.
 
-**Minimal regions** (`region/`)
+## Execution
 
-| Notebook | Kernel | Purpose |
-| :--- | :--- | :--- |
-| `region/MinimalRegionPlaneCut.ipynb` | Python 3 | Minimal-chamber experiments for planar line arrangements. Sage-free; the cone/freeness cells run only when Sage is importable. |
-| `region/ChamberLowerBounds.ipynb` | Python 3 | Exact LP/IP lower bounds, conditional 55/61 examples, four-direction 25/26 classification, and safe bounds on a stopped integer search. No Sage or external optimizer required. |
-| `region/constructive_closure.ipynb` | SageMath | Short constructive-closure visualisation demo (rank 3, affine chart `z = 1`). |
+Use a SageMath kernel for notebooks **1** and **3–9**. To refresh a notebook and its plots from the repository root, run
 
-**Vector-field reconstruction** (`vectorfield/`)
+```bash
+jupyter nbconvert --to notebook --execute --inplace notebooks/arrangements/arrangement_families.ipynb
+```
 
-| Notebook | Kernel | Purpose |
-| :--- | :--- | :--- |
-| `vectorfield/vector_field_reconstruction.ipynb` | SageMath | The planar examples of the reconstruction paper: both constructions of the tangential model, exact rank tables, noisy reconstruction, velocity vs vorticity fitting, differential constraints, and piecewise fits on non-convex domains. |
-| `vectorfield/taylor_green_3d_reconstruction.ipynb` | SageMath | The paper's three-dimensional example: the Taylor–Green vortex in the unit cube, model-dimension hierarchy, matched-dimension comparison of the ambient, tangential and divergence-free fits, escaping streamlines, and noise-free convergence. |
-| `vectorfield/vector_field_reconstruction_3d.ipynb` | SageMath | Interpolation on a tetrahedron with singular points, exact rank table, and PyVista rendering of the fitted fields. |
-| `vectorfield/free_slip_flow_reconstruction.ipynb` | SageMath | Free-slip benchmarks ($u \cdot n = 0$, $u \cdot \tau \ne 0$): the bounded Taylor–Green vortex and Stommel's wind-driven gyre. |
-| `vectorfield/lid_driven_cavity_reconstruction.ipynb` | SageMath | Lid-driven cavity flow reconstructed from sparse noisy probes, with the Ghia et al. (1982) benchmark. |
-
-## Conventions
-
-- Each notebook opens with a title cell, a table of contents, and a prelude cell
-  holding a short bootstrap that puts the repository's `src/` on `sys.path`.
-  Everything after the bootstrap comes from the package:
-
-  ```python
-  from hyperplane_arrangements import *
-  from hyperplane_arrangements.notebook import setup
-  show = setup()          # kernel check + a show() that renders in VS Code
-  ```
-
-  The two Python 3 notebooks in `region/` load `minimal_region.py` straight from
-  its file instead, because the package `__init__` imports Sage.
-- Every section carries a short markdown note stating what it demonstrates, so
-  the notebook reads without having to run it.
-- Headings avoid section numbers, so reordering never forces renumbering.
-- Computations that take more than a minute or two sit behind a flag such as
-  `RUN_SLOW` that defaults to `False`, so every notebook can be batch-executed.
-
-## Paper Figures
-
-The figures of the reconstruction paper are produced by scripts under
-`experiments/paper_examples/`, which write both into that directory's `fig/`
-and into the paper's Overleaf folder:
-
-| Script | Figure |
-| :--- | :--- |
-| `build_taylor_green_3d_fig.py` | `taylor_green_3d.pdf` — the 3-D Taylor–Green benchmark |
-| `build_vorticity_fig.py` | `vorticity_fitting.pdf` — velocity from vorticity samples, with and without the divergence-free constraint |
-| `build_free_slip_fig.py` | `free_slip_flows.pdf` — the planar Taylor–Green vortex and Stommel's gyre |
-| `build_cavity_flow_fig.py` | `cavity_flow_reconstruction.pdf` — the lid-driven cavity |
-| `build_piecewise_lshape_fig.py` | `piecewise_lshape.png` — the L-shaped domain |
-| `build_piecewise_irregular_fig.py` | `piecewise_irregular.pdf` — the irregular hexagonal ring, matching order `r = 0, 1, 2` |
-| `build_piecewise_annulus_fig.py` | `piecewise_annulus.png` — the square ring; superseded in the paper by the irregular one, kept for comparison |
-| `verify_example_numbers.py` | prints every number quoted in the Examples section, subsection by subsection |
-
-Each figure script writes the vector PDF into both directories and the PNG only
-beside the script, so the paper's `fig/` carries one file per figure.
-
-Run them under Sage, e.g. `sage --python experiments/paper_examples/verify_example_numbers.py`.
-
-## Maintenance Notes
-
-- Batch-execute with `jupyter nbconvert --to notebook --execute --inplace` and
-  **no** `--ExecutePreprocessor.kernel_name`: each notebook declares its kernel.
-  Every notebook runs to completion this way with the slow flags left off. Most
-  take seconds to a minute and a half; `LogarithmicVectorFieldsOfArrangements.ipynb`
-  takes a few minutes, and `MinimalRegionPlaneCut.ipynb` about fifteen (nearly
-  all of it in the trichotomy-conjecture sweep).
-- Avoid section numbers in notebook headings; future reordering should not force
-  renumbering.
-- Keep broad reusable functions in `src/hyperplane_arrangements/`.
-- Keep throwaway sweeps and exploratory copies in `experiments/`.
-- Keep sweep bounds modest: the minimal-region DFS blows up when several
-  directions simultaneously carry three or more lines.
+The default settings run the worked examples. In notebooks with `RUN_SLOW`, set it to `True` to include the extended searches or surveys. Notebook **9** also reads `RUN_SLOW=1` from the environment. Its default is a reduced protocol of two to three minutes, and the protocol of the paper takes about 45 minutes.

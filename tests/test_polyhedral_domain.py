@@ -48,9 +48,9 @@ def triangle_data():
 # ---------------------------------------------------------------------------
 def test_triangle_dimensions_match_the_resolution(triangle):
     """``3*binom(k,2) - binom(k-1,2)``: the dimensions are 3, 8, 15 at k = 2, 3, 4."""
-    assert [triangle.dimension_of_model(k) for k in range(5)] == [0, 0, 3, 8, 15]
+    assert [triangle.dimension(k) for k in range(5)] == [0, 0, 3, 8, 15]
     for k in range(6):
-        assert triangle.dimension_of_model(k, 'resolution') == triangle.dimension_of_model(k)
+        assert triangle.dimension(k, 'resolution') == triangle.dimension(k)
 
 
 def test_boundary_matrix_has_the_stated_shape(triangle):
@@ -68,8 +68,8 @@ def test_the_two_constructions_agree(triangle, tetrahedron):
 
 
 def test_tetrahedron_dimensions(tetrahedron):
-    assert tetrahedron.dimension_of_model(2) == 6
-    assert tetrahedron.dimension_of_model(3) == 20
+    assert tetrahedron.dimension(2) == 6
+    assert tetrahedron.dimension(3) == 20
 
 
 def test_whole_space_is_unconstrained():
@@ -80,16 +80,16 @@ def test_whole_space_is_unconstrained():
     """
     P = ConvexPolyhedralDomain.whole_space(2)
     for k in range(4):
-        assert len(P.tangential_basis(k)) == P.ambient_dimension(k)
-        assert P.dimension_of_model(k, 'resolution') == P.ambient_dimension(k)
+        assert len(P.basis(k)) == P.ambient_dimension(k)
+        assert P.dimension(k, 'resolution') == P.ambient_dimension(k)
 
 
 def test_half_plane_and_slab_dimensions():
     """Unbounded domains and zero Jacobian entries are handled."""
     half = ConvexPolyhedralDomain([[0, -1, 0]])           # y >= 0
-    assert [half.dimension_of_model(k) for k in range(3)] == [1, 4, 9]
+    assert [half.dimension(k) for k in range(3)] == [1, 4, 9]
     slab = ConvexPolyhedralDomain([[0, -1, 0], [0, 1, -1]])   # 0 <= y <= 1
-    assert [slab.dimension_of_model(k) for k in range(3)] == [1, 3, 7]
+    assert [slab.dimension(k) for k in range(3)] == [1, 3, 7]
     for k in range(3):
         assert half.cross_check(k)
         assert slab.cross_check(k)
@@ -101,12 +101,12 @@ def test_half_plane_and_slab_dimensions():
 def test_every_basis_field_is_exactly_tangential(triangle):
     for k in range(2, 5):
         for method in ('restriction', 'syzygy'):
-            for field in triangle.tangential_basis(k, method=method):
+            for field in triangle.basis(k, method=method):
                 assert triangle.is_tangential(field)
 
 
 def test_leakage_of_a_basis_field_is_round_off(triangle):
-    basis = triangle.tangential_basis(3)
+    basis = triangle.basis(3)
     _, _, leak = triangle.boundary_leakage(basis[0], samples_per_facet=40)
     assert float(np.max(leak)) < 1e-12
 
@@ -114,7 +114,7 @@ def test_leakage_of_a_basis_field_is_round_off(triangle):
 def test_tangency_defect_separates_a_fitted_field_from_an_unconstrained_one(triangle):
     """A numerically fitted field needs a relative test, not exact divisibility.
 
-    ``fit_vf`` returns coefficients over ``RDF``, so the remainder is a small
+    ``domain.fit`` returns coefficients over ``RDF``, so the remainder is a small
     nonzero polynomial. The defect has to be scaled by the size of the normal
     component, and the float coefficients have to be lifted back to ``QQ``
     before dividing -- polynomial remainder over ``RDF`` cancels leading terms
@@ -136,7 +136,7 @@ def test_tangency_defect_separates_a_fitted_field_from_an_unconstrained_one(tria
 
 
 def test_tangency_defect_is_zero_on_the_model(triangle):
-    for field in triangle.tangential_basis(3):
+    for field in triangle.basis(3):
         assert triangle.tangency_defect(field) == 0.0
 
 
@@ -155,7 +155,7 @@ def test_the_paper_rank_table(triangle, triangle_data):
     expected = {(3, 3): (8, 6, 6), (3, 6): (8, 8, 9),
                 (4, 4): (15, 8, 8), (4, 6): (15, 12, 12)}
     for (k, n), want in expected.items():
-        report = triangle.fit(triangle_data.head(n), k)
+        report = triangle.fit(triangle_data[:n], k)
         assert report.exact
         assert report.row()[1:] == want
         assert report.interpolates == (want[1] == want[2])
@@ -172,7 +172,7 @@ def test_tetrahedron_rank_table(tetrahedron):
     expected = {(2, 3): (6, 6, 7), (2, 6): (6, 6, 7),
                 (3, 3): (20, 9, 9), (3, 6): (20, 18, 18)}
     for (k, n), want in expected.items():
-        assert tetrahedron.fit(data.head(n), k).row()[1:] == want
+        assert tetrahedron.fit(data[:n], k).row()[1:] == want
 
 
 def test_compatibility_and_residual_floor(triangle):
@@ -192,7 +192,7 @@ def test_compatibility_and_residual_floor(triangle):
 
 def test_lagrange_interpolant_matches_the_data_and_the_degree_bound(triangle, triangle_data):
     """The constructive proof really does produce an interpolant."""
-    data = triangle_data.head(4)
+    data = triangle_data[:4]
     field = triangle.lagrange_interpolant(data)
     assert triangle.is_tangential(field)
     assert field.degree() <= triangle.interpolation_degree_bound(data)
@@ -224,10 +224,10 @@ def test_lagrange_interpolant_handles_a_boundary_sample(triangle):
 def test_constrained_dimensions_on_the_unit_triangle(unit_triangle):
     """Degree 8: 63 tangential, 28 curl-free, 28 divergence-free, 8 harmonic."""
     k = 8
-    assert len(unit_triangle.constrained_basis(k, 'tangential')) == 63
-    assert len(unit_triangle.constrained_basis(k, 'curl-free')) == 28
-    assert len(unit_triangle.constrained_basis(k, 'divergence-free')) == 28
-    assert len(unit_triangle.constrained_basis(k, 'harmonic')) == 8
+    assert len(unit_triangle.basis(k, constraint='tangential')) == 63
+    assert len(unit_triangle.basis(k, constraint='curl-free')) == 28
+    assert len(unit_triangle.basis(k, constraint='divergence-free')) == 28
+    assert len(unit_triangle.basis(k, constraint='harmonic')) == 8
 
 
 def test_constrained_spaces_interpolate_the_paper_data(unit_triangle):
@@ -237,13 +237,13 @@ def test_constrained_spaces_interpolate_the_paper_data(unit_triangle):
          (q(4) / 25, q(1) / 10)],
         [(1, 0), (q(1) / 2, 1), (1, 0), (0, 0)])
     for name in ('curl-free', 'divergence-free', 'harmonic'):
-        basis = unit_triangle.constrained_basis(8, name)
+        basis = unit_triangle.basis(8, constraint=name)
         report = unit_triangle.fit(data, 8, basis=basis)
         assert report.rank == 8
         assert report.interpolates
     # only the harmonic space is small enough to pin the interpolant
     assert unit_triangle.fit(data, 8,
-                             basis=unit_triangle.constrained_basis(8, 'harmonic')).unique
+                             basis=unit_triangle.basis(8, constraint='harmonic')).unique
 
 
 def test_stream_function_basis_agrees_with_the_divergence_free_space(unit_triangle):
@@ -251,7 +251,7 @@ def test_stream_function_basis_agrees_with_the_divergence_free_space(unit_triang
     for k in range(3, 9):
         direct = unit_triangle.stream_function_basis(k)
         assert len(direct) == unit_triangle.stream_function_dimension(k)
-        assert len(direct) == len(unit_triangle.constrained_basis(k, 'divergence-free'))
+        assert len(direct) == len(unit_triangle.basis(k, constraint='divergence-free'))
         for field in direct:
             assert unit_triangle.is_tangential(field)
             assert field.divergence() == 0
@@ -259,7 +259,7 @@ def test_stream_function_basis_agrees_with_the_divergence_free_space(unit_triang
 
 def test_curl_free_constraint_is_planar_only(tetrahedron):
     with pytest.raises(NotImplementedError):
-        tetrahedron.constrained_basis(2, 'curl-free')
+        tetrahedron.basis(2, constraint='curl-free')
 
 
 def test_grad_of_b_squared_is_the_vorticity_ambiguity(unit_triangle):
@@ -274,7 +274,7 @@ def test_grad_of_b_squared_is_the_vorticity_ambiguity(unit_triangle):
     assert unit_triangle.is_tangential(field)
     boundary, _ = unit_triangle.sample_boundary(40)
     assert np.max(np.abs(unit_triangle.evaluate(field, boundary))) < 1e-12
-    assert unit_triangle.constrained_basis(2 * unit_triangle.m - 1, 'curl-free')
+    assert unit_triangle.basis(2 * unit_triangle.m - 1, constraint='curl-free')
 
 
 def test_grad_of_b_squared_needs_a_facet():
@@ -293,3 +293,59 @@ def test_square_domain_facet_signs_and_contains():
     assert not square.contains((-0.1, 0.5))
     assert not square.contains((0.5, 1.2))
 
+
+@pytest.mark.parametrize('facets', [
+    [], [[1, -2, -1]], [[1, -1, 0], [1, 2, -1]], [[1, -1, 0], [-1, 1, -1]],
+], ids=['plane', 'half-plane', 'wedge', 'strip'])
+def test_stream_functions_on_unbounded_cells(facets):
+    P = ConvexPolyhedralDomain(facets, _dim=2)
+    for k in range(-1, 4):
+        basis = P.stream_function_basis(k)
+        assert len(basis) == len(basis.vector_basis()) == P.stream_function_dimension(k)
+        assert len(basis) == len(P.basis(k, constraint='divergence-free'))
+        assert all(f.degree() <= k and f.divergence() == 0 and P.is_tangential(f) for f in basis)
+
+
+def test_rational_protrusion_preserves_all_supporting_facets_and_extreme_points():
+    # Qhull succeeds on the rounded square, where the new roof vertex disappears.
+    tiny = QQ(1) / 10**30
+    peak = (QQ(1) / 2, 1 + tiny)
+    extremes = [(0, 0), (1, 0), (1, 1), peak, (0, 1)]
+    points = [*extremes, (0, 0), (QQ(1) / 2, 0), (QQ(1) / 2, QQ(1) / 2)]
+    P = ConvexPolyhedralDomain.from_vertices(iter(points))
+    assert P.vertices(exact=True) == extremes
+    assert P.m == 5
+    assert all(P.contains(v) for v in points)
+    assert len(P.active_facets(peak)) == 2
+    assert not P.contains((peak[0], 1 + 2 * tiny))
+    from_rows = ConvexPolyhedralDomain(P.facets)
+    assert set(from_rows.vertices(exact=True)) == set(extremes)
+
+
+def test_boundary_samples_use_exact_incidence_on_close_walls():
+    width = QQ(1) / 10**12
+    P = ConvexPolyhedralDomain([[0, -1, 0], [1, 0, -1], [0, 1, -width], [-1, 0, 0]])
+    points, normals = P.sample_boundary(8, seed=17)
+    assert points.shape == (32, 2)
+    assert np.array_equal(normals[:8], np.tile([0, -1], (8, 1)))
+    assert np.all(points[:8, 1] == 0)
+    assert np.allclose(points[16:24, 1], float(width), atol=1e-28, rtol=0)
+
+
+def test_vertices_exclude_lineality_representatives_and_empty_samples():
+    strip = ConvexPolyhedralDomain([[1, 0, -1], [-1, 0, 0]])
+    assert strip.vertices(exact=True) == []
+    assert ConvexPolyhedralDomain.whole_space(2).vertices() == []
+    wedge = ConvexPolyhedralDomain([[-1, 0, 0], [0, -1, 0]])
+    assert wedge.vertices(exact=True) == [(0, 0)]
+    interval = ConvexPolyhedralDomain.from_vertices([(0,), (2,), (1,), (1,)])
+    assert interval.vertices(exact=True) == [(0,), (2,)]
+    assert interval.sample_boundary(0)[0].shape == (0, 1)
+
+
+def test_hull_facets_match_the_edges_on_simple_inputs():
+    vertices = [(0, 0), (1, 0), (1, 1), (0, 1)]
+    P = ConvexPolyhedralDomain.from_vertices(vertices)
+    edges = {frozenset((i, (i + 1) % 4)) for i in range(4)}
+    assert {frozenset(i for i, p in enumerate(vertices) if facet in P.active_facets(p))
+            for facet in range(P.m)} == edges

@@ -4,6 +4,93 @@ from hyperplane_arrangements.arrangement import (
     HyperplaneArrangement,
 )
 from hyperplane_arrangements.utils import coordinate_vectors
+from hyperplane_arrangements import ConvexPolyhedralDomain
+
+
+def test_defining_polynomial_multiplicities_and_cached_normals():
+    S = PolynomialRing(QQ, 'x', 2)
+    x, y = S.gens()
+    A = HyperplaneArrangement.from_polynomial(3*x**2)
+    assert A.Q == 3*x and A.multiplicity == [2]
+    assert A.compute_multi_minimal_generators().degrees() == [0, 2]
+    empty = HyperplaneArrangement.from_polynomial(S(1))
+    assert empty.mat.dimensions() == (0, 2)
+    assert empty.Q.parent() is S and empty.degrees() == [0, 0]
+    for invalid in (S.zero(), x + 1, x*(y + 1), x**2 + y**2):
+        with pytest.raises(ValueError):
+            HyperplaneArrangement.from_polynomial(invalid)
+    source = matrix(QQ, [[1, 0], [0, 1]])
+    mult = [2, 3]
+    B = HyperplaneArrangement(source, multiplicity=mult)
+    source[0, 0] = 0
+    mult[0] = 9
+    assert B.mat.is_immutable() and B.mat[0, 0] == 1
+    assert B.deletion(1).multiplicity == [2]
+    assert B.deletion(1).addition((0, 1)).multiplicity == [2, 1]
+    assert B.localisation_at_prime(B.S.ideal(B.v[0])).multiplicity == [2]
+    assert B.localisation_at_prime(B.S.ideal(0)).mat.dimensions() == (0, 2)
+    assert empty.product(B).multiplicity == [2, 3]
+    assert empty.product(empty).mat.dimensions() == (0, 4)
+    point = HyperplaneArrangement(matrix(QQ, 0, 0))
+    assert point.is_free and point.projective_dimension() == 0
+    assert point.saito().syzygy_matrix().nrows() == 0 and point.jacob_I().is_zero()
+    for rows, powers in [([[0, 0]], None), ([[1, 0]], []), ([[1, 0]], [-1])]:
+        with pytest.raises(ValueError):
+            HyperplaneArrangement(rows, multiplicity=powers)
+
+
+def test_affine_equations_keep_scale_in_cones_and_yoshinaga_bound():
+    from fractions import Fraction
+    from hyperplane_arrangements.chambers import chamber_count
+    from hyperplane_arrangements.affine import to_sage_affine, yoshinaga_multi_bound
+
+    normals = [(Fraction(1, 2), 0), (-2, 0), (0, 1)]
+    offsets = [[0, Fraction(1, 2)], [-2], [1, 1]]
+    A = HyperplaneArrangement
+    assert chamber_count(normals, offsets) == to_sage_affine(normals, offsets).n_regions() == 6
+    C = A.cone(normals, offsets)
+    assert (C.num_planes, C.n_regions()) == (4, 12)
+    assert tuple(C.mat.row(0)) == (0, 0, 1)
+    assert C.restriction(0).multiplicity == [2, 1]
+    empty_cone = A.cone(matrix(QQ, 0, 3), [])
+    empty_search = empty_cone.search_restriction()
+    assert empty_search.solution.regions == 1 and empty_search.matches_input
+    assert empty_search.cone.mat == empty_cone.mat
+    assert empty_cone.mat.dimensions() == (1, 4)
+    with pytest.raises(ValueError, match='length'):
+        A.cone(normals, offsets[:-1])
+    assert yoshinaga_multi_bound(normals, offsets) == 6
+    assert yoshinaga_multi_bound([], []) == 1
+
+
+def test_vertex_cones_preserve_oblique_facet_incidence_and_intervals():
+    verts = [(0, 0), (3, 0), (1, 5)]
+    cone = ConvexPolyhedralDomain.from_vertices(verts).arrangement
+    assert all(sum(a*x + b*y + c == 0 for x, y in verts) == 2
+               for a, b, c in cone.mat.rows()[1:])
+    interval = ConvexPolyhedralDomain.from_vertices([(-2,), (3,)]).arrangement
+    assert interval.n_regions() == 6 and interval.num_planes == 3
+
+
+def test_single_hyperplane_in_dimension_one_has_only_the_euler_generator():
+    t = PolynomialRing(QQ, 't').gen()
+    for A in (HyperplaneArrangement([[1]]), HyperplaneArrangement.from_polynomial(t**2)):
+        assert A.degrees() == [1] and A.is_free
+        assert A.saito([A.euler()]).generates()
+        assert len(A.tangential_generators()) == 0
+    B = HyperplaneArrangement.from_polynomial(t**2)
+    assert B.S.variable_names() == ('t',)
+    assert B.compute_multi_minimal_generators().degrees() == [2]
+
+
+def test_generic_arrangement_obeys_rank_and_handles_impossible_sizes():
+    from itertools import combinations
+    from hyperplane_arrangements.utils import create_generic_arrangement
+
+    rows = create_generic_arrangement(3, 6)
+    assert all(matrix(QQ, three).rank() == 3 for three in combinations(rows, 3))
+    with pytest.raises(ValueError):
+        create_generic_arrangement(1, 2)
 
 def test_arrangement_from_matrix():
     mat = matrix(QQ, [[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1]])
@@ -25,25 +112,14 @@ def test_arrangement_jacob_I():
     jac = A.jacob_I()
     assert len(jac.gens()) == 2
 
-def test_arrangement_from_vertices():
-    vertices = [(0, 0), (1, 0), (0, 1)]
-    A = HyperplaneArrangement(vertices=vertices, base_field=QQ)
-    assert A.num_planes == 4
-    assert A.n == 3
-
 def test_arrangement_from_Q():
     from sage.rings.polynomial.polynomial_ring_constructor import PolynomialRing
     S = PolynomialRing(QQ, 'x', 2)
     x = S.gens()
     Q = x[0] * x[1] * (x[0] + x[1])
-    A = HyperplaneArrangement(Q=Q)
+    A = HyperplaneArrangement.from_polynomial(Q)
     assert A.num_planes == 3
     assert A.n == 2
-
-def test_mutually_exclusive_args():
-    with pytest.raises(ValueError, match="provide exactly one of"):
-        mat = matrix(QQ, [[1, 0], [0, 1]])
-        HyperplaneArrangement(mat=mat, vertices=[(0, 0), (1, 0), (0, 1)])
 
 def test_linear_forms():
     mat = matrix(QQ, [[1, 0], [0, 1], [1, 1]])
@@ -62,23 +138,34 @@ def test_constructive_closure_and_s_invariant():
         [1, -1, 0],
     ]))
 
-    closure, closure_indices = A.constructive_closure([0, 1, 2], return_indices=True)
+    closure_indices = A.constructive_closure(iter([2, 1, 0]))
     assert closure_indices == (0, 1, 2, 3)
-    assert closure.num_planes == 4
+    assert A.subarrangement(closure_indices).mat == A.mat
 
-    B, indices = A.minimal_constructive_subset(return_indices=True)
+    indices = A.minimal_constructive_subset()
     assert indices == (0, 1, 2)
-    assert B.num_planes == 3
+    assert A.subarrangement(indices).num_planes == 3
     assert A.constructively_generates(indices)
     assert A.s_invariant() == 3
-    assert A.s_invariant() == 3
+
+def test_subarrangement_uses_original_row_labels_and_retains_ambient_coordinates():
+    S = PolynomialRing(QQ, 'xyz', 3)
+    A = HyperplaneArrangement(identity_matrix(QQ, 3), coordinate_ring=S, multiplicity=[2, 1, 4])
+    B = A.subarrangement(iter([2, 0, 2]))
+    assert B.S is S and B.multiplicity == [2, 4]
+    assert B.mat.rows() == [A.mat[0], A.mat[2]]
+    assert A.subarrangement(1).multiplicity == [1]
+    empty = A.subarrangement([])
+    assert empty.mat.dimensions() == (0, 3) and empty.S is S and empty.multiplicity == []
+    with pytest.raises(IndexError):
+        A.subarrangement([-1])
+
 
 def test_constructive_closure_is_trivial_in_rank_two():
     A = HyperplaneArrangement(matrix(QQ, [[1, 0], [0, 1], [1, 1]]))
-    B, indices = A.minimal_constructive_subset(return_indices=True)
+    indices = A.minimal_constructive_subset()
     assert indices == (0, 1, 2)
-    assert B.num_planes == 3
-    assert A.constructive_closure_indices([0, 1]) == (0, 1)
+    assert A.constructive_closure([0, 1]) == (0, 1)
     assert A.s_invariant() == 3
 
 
@@ -89,10 +176,10 @@ def test_constructive_closure_Lk_parameter():
         [1, 1, 0, 0], [0, 0, 1, 1],
     ]))
     # L_2: the pair (e0, e1) spans a rank-2 flat contained in v -> v is pulled in
-    assert A.constructive_closure_indices([0, 1], k=2) == (0, 1, 4)
+    assert A.constructive_closure([0, 1], k=2) == (0, 1, 4)
     # L_3: two hyperplanes cannot form a rank-3 flat, so the closure is trivial
-    assert A.constructive_closure_indices([0, 1], k=3) == (0, 1)
-    assert A.constructive_closure_indices([0, 1, 2, 3], k=2) == (0, 1, 2, 3, 4, 5)
+    assert A.constructive_closure([0, 1], k=3) == (0, 1)
+    assert A.constructive_closure([0, 1, 2, 3], k=2) == (0, 1, 2, 3, 4, 5)
     assert A.constructively_generates([0, 1, 2, 3], k=2)
     # default k == n - 1 == 3 (historical behaviour preserved)
     assert A.s_invariant() == A.s_invariant(3)
@@ -104,7 +191,7 @@ def test_s_invariant_depends_on_k():
         [1, 0, 0, 0], [0, 1, 0, 0], [1, 1, 0, 0], [1, -1, 0, 0],
     ]))
     # L_2: any two independent hyperplanes span the whole rank-2 flat -> all four
-    assert A.constructive_closure_indices([0, 1], k=2) == (0, 1, 2, 3)
+    assert A.constructive_closure([0, 1], k=2) == (0, 1, 2, 3)
     assert A.s_invariant(2) == 2
     # L_3: there is no rank-3 flat at all, so nothing is ever pulled in
     assert A.s_invariant(3) == 4
@@ -144,7 +231,7 @@ def test_dimension_formula():
     assert A.vf_dimension(3) == 8
 
 def test_ntf2_dimension_4_arrangements():
-    """The deletions singled out in ``Examples_NTF-2.ipynb``.
+    """The deletions singled out in ``close_to_free.ipynb``.
 
     The three arrangements themselves are defined once in ``library``; only the
     deletion behaviour is asserted here.
@@ -221,7 +308,7 @@ def test_free_coord_arrangement_3():
 def test_arrangement_from_Q_3d():
     R = PolynomialRing(QQ, 'x', 3)
     x, y, z = R.gens()
-    A = HyperplaneArrangement(Q=x*y*z)
+    A = HyperplaneArrangement.from_polynomial(x*y*z)
     assert A.num_planes == 3
     assert A.n == 3
     assert A.is_free
@@ -233,7 +320,7 @@ def test_arrangement_from_Q_3d():
 def test_generators_are_in_DA():
     R = PolynomialRing(QQ, 'x', 3)
     x, y, z = R.gens()
-    A = HyperplaneArrangement(Q=x*y*z*(x+y+z))
+    A = HyperplaneArrangement.from_polynomial(x*y*z*(x+y+z))
     assert A.num_planes == 4
     for g in A.minimal_generators():
         assert A.is_in_DA(g)
@@ -381,31 +468,6 @@ def test_generic_arrangement_degree_pattern():
     assert A.degrees() == [1, 4, 4, 4, 4, 4]
 
 
-def test_scaled_minor_ideal_for_more_than_ell_plus_one_generators():
-    n = 3
-    A = HyperplaneArrangement(matrix(QQ, coordinate_vectors(n)+[[1,1,1],[2,3,1],[3,4,1]]))
-    G = list(A.minimal_generators())
-
-    coeffs = A.saito_coefficients(G)
-    assert isinstance(coeffs, dict)
-    assert len(coeffs) == 20  # C(6, 3)
-
-    assert A.scaled_minor_ideal(G) == A.S.ideal(A.determinant_ideal())
-    assert A.scaled_minor_ideal_height(G) >= 0
-
-    with pytest.raises(ValueError, match="ell \\+ 1 generators"):
-        A.check_generalized_saito(generators=G)
-
-
-def test_saito_coefficients_keep_signed_list_for_ell_plus_one_generators():
-    A = HyperplaneArrangement(matrix(QQ, [[1,0,0],[0,1,0],[0,0,1],[1,1,1],[1,1,2]]))
-    coeffs = A.saito_coefficients()
-
-    assert isinstance(coeffs, list)
-    assert len(coeffs) == A.n + 1
-    assert A.scaled_minor_ideal() == A.S.ideal([c for c in coeffs if c != 0])
-
-
 # --- Notebook cell 59: addition makes arrangement free ---
 
 def test_addition_free():
@@ -417,14 +479,6 @@ def test_addition_free():
     C = A.addition([1, 1, 0])
     assert C.is_free
     assert C.degrees() == [1, 2, 2]
-
-
-# --- Notebook cell 60: relations (syz) ---
-
-def test_relations():
-    A = HyperplaneArrangement(matrix(QQ, [[1,0,0],[0,1,0],[0,0,1],[1,1,1]]))
-    rels = A.relations()
-    assert len(rels) > 0
 
 
 # --- Notebook cell 31: multi-arrangement (restriction with multiplicity) ---
@@ -505,9 +559,6 @@ def test_flat_closure_rank_and_carriers():
     assert A.flat_closure((0, 1)) == (2, (0, 1, 2, 3))
     assert A.flat_closure((0, 1, 2)) == (2, (0, 1, 2, 3))      # dependent rows, same flat
     assert A.flat_closure((0, 4)) == (2, (0, 4))
-    # the closure helper only accepts independent rows
-    assert A._hyperplanes_containing_independent_flat((0, 1)) == (0, 1, 2, 3)
-    assert A._hyperplanes_containing_independent_flat((0, 1, 2)) == ()
 
 
 # --- Notebook: Ziegler pair (same lattice, different degree seq) ---
@@ -563,41 +614,6 @@ def test_multi_arrangement_all_counts_one_dim4():
     assert multi_gens.degrees() == expected_degrees
 
 
-# --- Sign conventions of the scaled maximal minors ---
-
-def test_delta_I_agrees_with_saito_coefficients_in_the_spog_case():
-    """``delta_I`` and the ``p = ell + 1`` cofactor list share one convention.
-
-    ``sigma(I) = sum_k (i_k - k) + ell``; the trailing ``+ ell`` used to be
-    missing from ``delta_I``, flipping every sign in odd dimension.
-    """
-    A = HyperplaneArrangement(matrix(QQ, [[1,0,0],[0,1,0],[0,0,1],[1,1,1]]))
-    generators = A.minimal_generators()
-    assert len(generators) == A.n + 1
-
-    deltas = A.delta_I()
-    coefficients = A.saito_coefficients()
-    for i in range(len(generators)):
-        complement = tuple(j for j in range(len(generators)) if j != i)
-        assert deltas[complement][1] == coefficients[i]
-
-
-def test_delta_I_reproduces_the_defining_polynomial():
-    """``Delta_I = g_I * Q`` must hold for every subset."""
-    A = HyperplaneArrangement(matrix(QQ, [[1,0,0],[0,1,0],[0,0,1],[1,1,1]]))
-    for det_val, g in A.delta_I().values():
-        assert det_val == g * A.Q
-
-
-def test_scaled_minor_matrix_annihilates_the_derivation_matrix():
-    """The cofactor identity ``tilde g * M == 0`` is sign-convention critical."""
-    A = HyperplaneArrangement(matrix(QQ, [[1,0,0],[0,1,0],[0,0,1],[1,1,1],[1,2,3]]))
-    generators = list(A.minimal_generators())
-    assert len(generators) == A.n + 2
-    M = matrix([g.v for g in generators])
-    assert A.scaled_minor_matrix(generators) * M == 0
-
-
 # --- search_free_addition reports failure honestly ---
 
 def test_search_free_addition_returns_none_when_nothing_is_found():
@@ -630,60 +646,6 @@ def test_freeness_class_and_projective_dimension():
     # plus-one generated but not SPOG, so it must report the pd instead
     pog = library.pog_not_spog()
     assert pog.freeness_class() == 'pd=1'
-
-
-def test_deletion_survey_matches_a_hand_written_sweep():
-    """The survey must reproduce exactly what the notebook loops computed."""
-    A = HyperplaneArrangement(matrix(QQ, [[1,0,0],[0,1,0],[0,0,1],[1,1,1],[1,1,2]]))
-    records = A.deletion_survey()
-    assert [r['index'] for r in records] == list(range(A.num_planes))
-
-    for record in records:
-        i = record['index']
-        deletion = A.deletion([i])
-        assert record['deletion_degrees'] == deletion.degrees()
-        assert record['restriction_degrees'] == A.restriction(i).degrees()
-        # pairs are expanded only when the single deletion is not free
-        if deletion.is_free:
-            assert record['pairs'] == []
-        else:
-            assert [e['indices'] for e in record['pairs']] == \
-                [(i, j) for j in range(i + 1, A.num_planes)]
-            for entry in record['pairs']:
-                assert entry['degrees'] == A.deletion(list(entry['indices'])).degrees()
-
-
-def test_deletion_survey_pairs_and_skip_free_flags():
-    A = HyperplaneArrangement(matrix(QQ, [[1,0,0],[0,1,0],[0,0,1],[1,1,1],[1,1,2]]))
-    assert all(r['pairs'] == [] for r in A.deletion_survey(pairs=False))
-    # with skip_free off, even a free single deletion gets its pairs expanded
-    records = A.deletion_survey([0], skip_free=False)
-    assert records[0]['deletion_is_free']
-    assert len(records[0]['pairs']) == A.num_planes - 1
-
-
-def test_deletion_survey_extended_fields():
-    A = HyperplaneArrangement(matrix(QQ, [[1,0,0],[0,1,0],[0,0,1],[1,1,1],[1,1,2]]))
-    records = A.deletion_survey([2], extended=True)
-    entry = records[0]['pairs'][0]
-    i, j = entry['indices']
-    assert entry['localisation_degrees'] == A.localisation([i, j]).degrees()
-    assert entry['restriction_ij_degrees'] == A.deletion([i]).restriction(j - 1).degrees()
-    assert entry['restriction_ji_degrees'] == A.deletion([j]).restriction(i).degrees()
-
-
-def test_list_ntf2_still_returns_its_legacy_dict():
-    A = HyperplaneArrangement(matrix(QQ, [[1,0,0],[0,1,0],[0,0,1],[1,1,1],[1,1,2]]))
-    out = A.list_ntf2(2)
-    assert set(out) == {(2, 3), (2, 4)}
-    assert out[(2, 3)] == A.deletion([2, 3]).degrees()
-
-
-def test_format_deletion_survey_is_text():
-    A = HyperplaneArrangement(matrix(QQ, [[1,0,0],[0,1,0],[0,0,1],[1,1,1]]))
-    text = A.format_deletion_survey(A.deletion_survey())
-    assert 'Looking at 0-th plane' in text
-    assert isinstance(text, str)
 
 
 # --- Shared notebook setup ---
@@ -724,49 +686,6 @@ def test_localisation_at_prime_selects_the_right_subarrangement():
     # x0, x1 and x0 + x1 lie in P; x2 does not
     assert loc.num_planes == 3
     assert A.local_projective_dimension(P) == loc.projective_dimension()
-
-
-def test_syzygy_matrix_annihilates_the_generator_matrix():
-    from hyperplane_arrangements import library
-    A = library.spog_rank3()
-    G = list(A.minimal_generators())
-    N = A.syzygy_matrix(G)
-    M = matrix([g.v for g in G])
-    assert N.nrows() == len(G) - A.n
-    assert (N * M).is_zero()
-
-
-def test_normalised_hilbert_burch_holds_in_projective_dimension_one():
-    from hyperplane_arrangements import library
-    A = library.spog_rank3()
-    assert A.projective_dimension() == 1
-    report = A.check_normalised_hilbert_burch(verbose=False)
-    assert report['syzygy_is_free']
-    assert report['minors_match']       # det M_K = c Q eps(K) n_{[p]\K}
-    assert report['ideals_match']       # I_A(G) = I_s(N)
-    assert report['degree_ok']
-    assert report['e'] == sum(A.degrees()) - A.num_planes
-    # in pd <= 1 the scaled minor ideal is the Fitting ideal Fitt_ell(D(A))
-    assert A.fitting_ideal(A.n) == A.scaled_minor_ideal()
-
-
-def test_scaled_minor_and_fitting_ideal_share_a_radical():
-    from hyperplane_arrangements import library
-    A = library.boolean_plus_diagonal(4)          # generic, pd = 2
-    assert A.projective_dimension() == 2
-    I = A.scaled_minor_ideal()
-    F = A.fitting_ideal(A.n)
-    assert F <= I and F != I
-    assert I.radical() == F.radical()
-
-
-def test_nonfree_locus_is_empty_for_a_free_arrangement():
-    A = HyperplaneArrangement(matrix(QQ, [[1, 0, 0], [0, 1, 0], [0, 0, 1]]))
-    assert A.nonfree_locus() == []
-    report = A.local_height_pd_report(verbose=False)
-    assert not report['is_proper']
-    assert report['components'] == []
-    assert report['global_bound_holds'] and report['local_bound_holds']
 
 
 def test_euler_restriction_lands_in_the_restricted_derivation_module():

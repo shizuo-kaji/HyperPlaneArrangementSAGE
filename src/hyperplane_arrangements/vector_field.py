@@ -1,172 +1,137 @@
-import numpy as np
 from sage.structure.sage_object import SageObject
 from sage.modules.free_module_element import vector
 from sage.matrix.constructor import matrix
 from sage.rings.polynomial.polynomial_ring_constructor import PolynomialRing
-from sage.rings.ideal import Ideal
-from sage.matrix.args import MatrixArgs
 from sage.rings.rational_field import QQ
 from sage.all import diff
 from .utils import sk_expo, exponent_to_polynomial
 
 class VectorField(SageObject):
-    """
-    A class representing a polynomial vector field.
-    """
-    def __init__(self, u, S=None):
-        r"""
-        Initialize the object.
-        """
-        from sage.structure.element import Vector
-        self._u = u if isinstance(u, Vector) else vector(u)
-        self.S = S if S is not None else self._u.parent().base_ring()
+    """Polynomial components of a derivation. The Sage coefficient vector is `v`."""
 
-    @property
-    def v(self):
-        r"""
-        Return the v by delegating to Sage's native HyperplaneArrangements.
+    def __init__(self, components, S=None):
+        from sage.structure.element import Vector, get_coercion_model
 
-        OUTPUT:
-
-        - Relies on the native Sage implementation output.
-        """
-        return self._u
+        self.v = components if isinstance(components, Vector) else vector(components)
+        if S is not None and S is not self.v.base_ring():
+            ring = get_coercion_model().common_parent(S, self.v.base_ring())
+            self.v = self.v.change_ring(ring)
+        self.S = self.v.base_ring()
 
     def __len__(self):
-        r"""
-        Standard Python `__len__` method.
-        """
-        return len(self._u)
+        return len(self.v)
 
     def __getitem__(self, item):
-        r"""
-        Standard Python `__getitem__` method.
-        """
-        return self._u[item]
+        return self.v[item]
 
     def __iter__(self):
-        r"""
-        Standard Python `__iter__` method.
-        """
-        return iter(self._u)
-
-    def __getattr__(self, name):
-        """Delegate missing attributes to underlying vector.
-
-        Dunder and private names are *not* delegated: ``__getattr__`` is also
-        consulted before ``self._u`` exists (during ``copy``/``deepcopy`` and
-        unpickling), and delegating ``_u`` itself would recurse forever.
-        """
-        if name.startswith('_'):
-            raise AttributeError(name)
-        return getattr(self._u, name)
+        return iter(self.v)
 
     def __add__(self, other):
-        r"""
-        Standard Python `__add__` method.
-        """
-        if isinstance(other, VectorField):
-            return VectorField(self._u + other._u, self.S)
-        return VectorField(self._u + other, self.S)
+        return VectorField(self.v + (other.v if isinstance(other, VectorField) else other))
 
-    def __radd__(self, other):
-        r"""
-        Standard Python `__radd__` method.
-        """
-        return self + other
+    __radd__ = __add__
 
     def __sub__(self, other):
-        r"""
-        Standard Python `__sub__` method.
-        """
-        if isinstance(other, VectorField):
-            return VectorField(self._u - other._u, self.S)
-        return VectorField(self._u - other, self.S)
+        return VectorField(self.v - (other.v if isinstance(other, VectorField) else other))
 
-    def __mul__(self, other):
-        # Scalar multiplication
-        r"""
-        Standard Python `__mul__` method.
-        """
-        return VectorField(self._u * other, self.S)
+    def __mul__(self, scalar):
+        return VectorField(self.v * scalar)
 
-    def __rmul__(self, other):
-        r"""
-        Standard Python `__rmul__` method.
-        """
-        return VectorField(other * self._u, self.S)
+    __rmul__ = __mul__
 
-    def __truediv__(self, other):
-        r"""
-        Standard Python `__truediv__` method.
-        """
-        return VectorField(self._u / other, self.S)
+    def __truediv__(self, scalar):
+        return VectorField(self.v / scalar)
 
     def _repr_(self):
-        r"""
-        Internal helper method `_repr_`.
-        """
-        return repr(self._u)
+        return repr(self.v)
 
     def _latex_(self):
-        r"""
-        Internal helper method `_latex_`.
-        """
-        from sage.misc.latex import latex
-        return latex(self._u)
+        return self.v._latex_()
 
     def degree(self):
-        r"""
-        Return the degree of the vector field.
-        """
-        return max(m.degree() for m in self._u)
+        """Maximum degree of a component, or -1 for an empty field."""
+        return max((p.degree() for p in self.v), default=-1)
+
+    def dehomogenize(self):
+        """Project to the chart t=1, with t the final homogeneous coordinate."""
+        variables = self.S.gens()
+        if len(self) != len(variables) or not variables:
+            raise ValueError('expected one component per homogeneous coordinate')
+        chart = {variables[-1]: self.S.one()}
+        last = self[-1].subs(chart)
+        return VectorField(vector(self.S, [f.subs(chart) - x*last
+                                          for f, x in zip(self.v[:-1], variables)]))
 
     def divergence(self):
         """Compute divergence of vector field."""
         v = self.S.gens()
-        n_spatial = min(len(self._u), len(v))
-        return sum(diff(self._u[i], v[i]) for i in range(n_spatial))
+        n_spatial = min(len(self.v), len(v))
+        return sum(diff(self.v[i], v[i]) for i in range(n_spatial))
 
     def curl(self):
         """Compute rotation of 2D vector field."""
         v = self.S.gens()
-        if len(self._u) < 2 or len(v) < 2:
+        if len(self.v) < 2 or len(v) < 2:
             raise NotImplementedError("Rotation requires at least two coordinates")
-        return diff(self._u[1], v[0]) - diff(self._u[0], v[1])
+        return diff(self.v[1], v[0]) - diff(self.v[0], v[1])
 
     def laplacian(self):
         """Compute Laplacian of vector field (∇²u)."""
         v = self.S.gens()
-        n_spatial = min(len(self._u), len(v))
-        data = [sum(diff(diff(self._u[j], v[i]), v[i]) for i in range(n_spatial))
-                for j in range(len(self._u))]
+        n_spatial = min(len(self.v), len(v))
+        data = [sum(diff(diff(self.v[j], v[i]), v[i]) for i in range(n_spatial))
+                for j in range(len(self.v))]
         return VectorField(data, self.S)
 
     def to_derivative(self):
-        """Convert vector representation to partial derivatives."""
-        K = self.S.base_ring()
-        variables = self.S.gens()
-
-        PD = PolynomialRing(K, 'd', len(variables))
-        FM = PolynomialRing(K, list(variables) + list(PD.gens()))
-        derivatives = FM.gens()[len(variables):]
-
-        return sum(self._u[j] * derivatives[j] for j in range(len(variables)))
+        """Encode the components as coefficients of formal derivative symbols."""
+        coords = self.S.variable_names()
+        count = len(self)
+        prefix = 'd'
+        while True:
+            names = (prefix,) if count == 1 else tuple(f'{prefix}{i}' for i in range(count))
+            if set(coords).isdisjoint(names):
+                break
+            prefix += '_'
+        ring = PolynomialRing(self.S.base_ring(), len(coords) + count, names=coords + names)
+        derivatives = ring.gens()[len(coords):]
+        return sum((ring(p) * d for p, d in zip(self, derivatives)), ring.zero())
 
     @classmethod
-    def from_derivative(cls, expr):
-        """Convert partial derivatives to vector representation."""
-        gens = expr.parent().gens()
-        mid = len(gens) // 2
-        derivatives = gens[mid:]
+    def from_derivative(cls, expr, S=None):
+        """Decode a first-order expression into a field over its coordinate ring.
 
-        result = []
-        for i, _ in enumerate(derivatives):
-            substitutions = {d: 0 for d in derivatives}
-            substitutions[derivatives[i]] = 1
-            result.append(expr.subs(substitutions))
-
-        return cls(result)
+        Symbols from :meth:`to_derivative` specify the component count, even
+        for a deconed or zero field. Supply ``S`` to select an explicit
+        coordinate ring or to decode custom derivative names.
+        """
+        import re
+        ring = expr.parent()
+        names = ring.variable_names()
+        if S is None:
+            # The last numbered symbol determines how many were appended.
+            match = re.fullmatch(r'(d_*)([0-9]*)', names[-1]) if names else None
+            split = len(names) // 2 if expr else len(names)
+            if match:
+                prefix, number = match.groups()
+                count = int(number) + 1 if number else 1
+                if count <= len(names):
+                    expected = tuple(f'{prefix}{i}' for i in range(count)) if number else (prefix,)
+                    if names[-count:] == expected:
+                        split = len(names) - count
+            S = PolynomialRing(ring.base_ring(), split, names=names[:split])
+        else:
+            split = S.ngens()
+            if names[:split] != S.variable_names():
+                raise ValueError("the coordinate variables must come first in the expression")
+        components = [S.zero() for _ in names[split:]]
+        for exponent, coefficient in expr.dict().items():
+            operators = tuple(exponent[split:])
+            if sum(operators) != 1:
+                raise ValueError("each term must be linear in the derivative symbols")
+            components[operators.index(1)] += coefficient * S.monomial(*exponent[:split])
+        return cls(vector(S, components))
 
 
 class VectorFieldModule(SageObject):
@@ -174,66 +139,43 @@ class VectorFieldModule(SageObject):
     A class representing a module of vector fields.
     """
     def __init__(self, generators):
-        r"""
-        Initialize the object.
-        """
         self.gens = [g if isinstance(g, VectorField) else VectorField(g) for g in generators]
 
     def __iter__(self):
-        r"""
-        Standard Python `__iter__` method.
-        """
         return iter(self.gens)
 
     def __len__(self):
-        r"""
-        Standard Python `__len__` method.
-        """
         return len(self.gens)
 
     def __getitem__(self, item):
-        r"""
-        Standard Python `__getitem__` method.
-        """
         if isinstance(item, slice):
             return VectorFieldModule(self.gens[item])
         return self.gens[item]
 
     def _repr_(self):
-        r"""
-        Internal helper method `_repr_`.
-        """
         return f"Module of Vector Fields with {len(self.gens)} generators"
 
     def degrees(self):
         """Return the sorted degree sequence of the derivations."""
-        return sorted([g.degree() for g in self.gens])
+        return sorted(g.degree() for g in self.gens)
+
+    def coefficient_matrix(self):
+        """Matrix over the polynomial ring, with one row per generator."""
+        return matrix([g.v for g in self.gens])
 
     def is_independent(self):
-        """Check S-linear independence via Saito's criterion."""
-        return self.check_saito_criterion().det() != 0
-
-    def check_saito_criterion(self):
-        """Return the matrix used in Saito's criterion for freeness."""
-        assert len(self.gens) > 0 and len(self.gens[0]) == len(self.gens)
-        M = matrix([g.v for g in self.gens])
-        return M
+        """Whether the generators are linearly independent over the polynomial ring."""
+        return self.coefficient_matrix().rank() == len(self)
 
     def vector_basis(self):
         """Extract a vector-space basis from the generators."""
         if not self.gens:
             return VectorFieldModule([])
-        n_vars = len(self.gens[0].v.base_ring().gens())
         n_comp = len(self.gens[0])
-        maxdeg = self.degrees()[-1]
-        if maxdeg < 0:  # every generator is the zero field
+        exponents = {tuple(e) for field in self.gens for p in field for e in p.dict()}
+        if not exponents:
             return VectorFieldModule([])
-        Sk_list = []
-        for k in range(maxdeg + 1):
-            Sk_list.extend(sk_expo(k, n_vars))
-        Sk_dic = {e: i for i, e in enumerate(Sk_list)}
-        if len(Sk_dic) == 0:
-            return VectorFieldModule([])
+        Sk_dic = {e: i for i, e in enumerate(sorted(exponents))}
         V1 = self.flatten_coefficients(Sk_dic, n=n_comp)
         return VectorFieldModule([self.gens[i] for i in V1.pivots()])
 
@@ -248,14 +190,13 @@ class VectorFieldModule(SageObject):
         L = {}
         for j, u in enumerate(self.gens):
             for i in range(nn):
-                uu = u[i] if nn > 1 else u
-                try:
-                    for e, c in uu.dict().items():
-                        L[Sk_dic[tuple(e[:ngens])]*nn + i, j] = c
-                except (KeyError, AttributeError):
-                    pass
+                for e, c in u[i].dict().items():
+                    row = Sk_dic.get(tuple(e[:ngens]))
+                    if row is not None:
+                        L[row * nn + i, j] = c
 
-        return MatrixArgs(QQ, len(Sk_dic)*nn, len(self.gens), entries=L).matrix()
+        field = self.gens[0].S.base_ring()
+        return matrix(field, len(Sk_dic) * nn, len(self.gens), L)
 
     def graded_component(self, deg):
         """Compute the graded component of target degree.
@@ -275,7 +216,7 @@ class VectorFieldModule(SageObject):
         result = []
         for u in self.gens:
             d = u.degree()
-            if d <= deg:
+            if 0 <= d <= deg:
                 monoms = [exponent_to_polynomial(L, v) for L in sk_expo(deg - d, len(v))]
                 result.extend(m * u for m in monoms)
 
@@ -290,33 +231,30 @@ class VectorFieldModule(SageObject):
         return result
 
     def minimal_generating_set(self):
-        """Find minimal set of homogeneous generators."""
+        """Select a minimal subset of homogeneous module generators."""
         if not self.gens:
             return VectorFieldModule([])
 
-        S = self.gens[0].S
-        v = S.gens()
-        K = S.base_ring()
-        PD = PolynomialRing(K, 'd', len(v))
-        FM = PolynomialRing(K, list(v) + list(PD.gens()))
-        d = FM.gens()[len(v):]
+        arity = len(self.gens[0])
+        if any(len(g) != arity for g in self.gens):
+            raise ValueError("all vector fields must have the same number of components")
+        if not arity:
+            return VectorFieldModule([])
 
-        sorted_gens = sorted(self.gens, key=lambda x: x.degree())
-
-        r = [d[i]*d[j] for i in range(len(v)) for j in range(i, len(v))]
-
-        MG = []
-        MG_index = []
-        I = Ideal(*r, *MG)
-
-        for i, g in enumerate(sorted_gens):
-            g_d = g.to_derivative()
-            if g_d not in I:
-                MG.append(g_d)
-                MG_index.append(i)
-                I = Ideal(*r, *MG)
-
-        return VectorFieldModule([sorted_gens[i] for i in MG_index])
+        ordered = sorted(self.gens, key=lambda g: g.degree())
+        chosen = []
+        polynomials = []
+        ring = ordered[0].to_derivative().parent()
+        span = ring.ideal([])
+        for field in ordered:
+            # All images have derivative-degree one. The degree-one part of
+            # their ideal is precisely their span over the coordinate ring.
+            polynomial = ring(field.to_derivative())
+            if polynomial not in span:
+                chosen.append(field)
+                polynomials.append(polynomial)
+                span = ring.ideal(polynomials)
+        return VectorFieldModule(chosen)
 
     def image_lambda(self, n):
         r"""Matrix of the multiplication maps ``lambda_j: u \mapsto x_j u``.
@@ -340,7 +278,6 @@ class VectorFieldModule(SageObject):
         k = degs.pop()
         Sk1_list = sk_expo(k + 1, n)
         Sk1_dic = {e: i for i, e in enumerate(Sk1_list)}
-        eye = np.eye(n, dtype=int)
 
         L = {}
         num = 0
@@ -348,78 +285,51 @@ class VectorFieldModule(SageObject):
             for j in range(n):
                 for i in range(n):
                     for e, c in u[i].dict().items():
-                        le = tuple(np.array(e[:n]) + eye[j])
+                        le = tuple(e[:j]) + (e[j] + 1,) + tuple(e[j + 1:n])
                         L[Sk1_dic[le]*n + i, num] = c
                 num += 1
 
-        return MatrixArgs(QQ, len(Sk1_dic)*n, len(self.gens)*n, entries=L).matrix()
+        field = self.gens[0].S.base_ring()
+        return matrix(field, len(Sk1_dic)*n, len(self.gens)*n, L)
 
-    def _differential_free(self, op, n_comp):
-        r"""Return the submodule on which the differential operator ``op`` vanishes.
+    def differential_kernel(self, operator):
+        """Kernel of a linear operator on the vector-space span of these fields.
 
-        ``op`` maps a generator to either a scalar (``n_comp == 1``, e.g.
-        divergence or curl in the plane) or to an ``n_comp``-component vector
-        field (e.g. the Laplacian).  Its images are flattened into a coefficient
-        matrix whose right kernel gives the coefficient vectors of the
-        annihilated combinations of the generators.
+        The operator evaluates a field to a scalar polynomial or a VectorField
+        of polynomial components, all in the input ring. Polynomial coefficients
+        in the differential operator are allowed.
         """
         if not self.gens:
             return VectorFieldModule([])
 
-        C = [op(u) for u in self.gens]
-
         S = self.gens[0].S
-        n = len(S.gens())
-        if n_comp == 1:
-            maxdeg = max(c.degree() if hasattr(c, 'degree') else 0 for c in C)
-        else:
-            maxdeg = max(c.degree() for c in C)
-
-        if maxdeg < 0:
-            # ``op`` annihilates every generator, so the whole module qualifies.
+        images = [operator(g) for g in self.gens]
+        vectors = VectorFieldModule([
+            image if isinstance(image, VectorField) else VectorField([S(image)], S)
+            for image in images
+        ])
+        n_comp = len(vectors[0])
+        if not n_comp or any(len(v) != n_comp for v in vectors):
+            raise ValueError('operator outputs must have a fixed positive number of components')
+        exponents = sorted({tuple(e) for v in vectors for p in v for e in p.dict()})
+        if not exponents:
             return VectorFieldModule(list(self.gens))
-
-        Sk_list = []
-        for k in range(maxdeg + 1):
-            Sk_list.extend(sk_expo(k, n))
-        Sk_dic = {e: i for i, e in enumerate(Sk_list)}
-
-        MD = self._flatten_scalars(C, Sk_dic, n_comp) if n_comp == 1 else VectorFieldModule(C).flatten_coefficients(Sk_dic, n=n_comp)
-
-        ker = MD.right_kernel().matrix()
-        return VectorFieldModule([sum(a[i]*self.gens[i] for i in range(len(self.gens))) for a in ker])
-
-    def _flatten_scalars(self, C, Sk_dic, n_comp):
-        r"""
-        Internal helper method `_flatten_scalars`.
-        """
-        ngens = len(next(iter(Sk_dic)))
-        L = {}
-        for j, u in enumerate(C):
-            try:
-                for e, c in u.dict().items():
-                    L[Sk_dic[tuple(e[:ngens])], j] = c
-            except (KeyError, AttributeError):
-                pass
-        return MatrixArgs(QQ, len(Sk_dic), len(C), entries=L).matrix()
+        rows = {e: i for i, e in enumerate(exponents)}
+        coefficients = vectors.flatten_coefficients(rows, n=n_comp)
+        return VectorFieldModule([
+            sum(a * g for a, g in zip(row, self.gens))
+            for row in coefficients.right_kernel().basis()
+        ])
 
     def divergence_free(self):
         r"""
         Return the submodule of divergence-free vector fields.
         """
-        return self._differential_free(lambda u: u.divergence(), 1)
+        return self.differential_kernel(VectorField.divergence)
 
-    def rotation_free(self):
-        r"""
-        Return the submodule of curl-free (irrotational) vector fields.
-
-        Alias of the mathematical operator :meth:`VectorField.curl`; the name is
-        kept for backward compatibility with the notebooks.
-        """
-        return self._differential_free(lambda u: u.curl(), 1)
-
-    #: ``curl_free`` reads better next to :meth:`VectorField.curl`.
-    curl_free = rotation_free
+    def curl_free(self):
+        """Kernel of the scalar planar curl on the span of the generators."""
+        return self.differential_kernel(VectorField.curl)
 
     def harmonic(self):
         r"""
@@ -432,54 +342,13 @@ class VectorFieldModule(SageObject):
         """
         if not self.gens:
             return VectorFieldModule([])
-        return self._differential_free(lambda u: u.laplacian(), len(self.gens[0]))
-
-    def dehomogenize(self):
-        """
-        Eliminate the last entry by subtracting Euler vector field.
-        """
-        if not self.gens:
-            return VectorFieldModule([])
-
-        S = self.gens[0].S
-        n = len(S.gens())
-        v1 = S.gens()
-        from sage.modules.free_module_element import vector
-        euler_v = vector(v1)
-
-        dehom_gens = []
-        for g in self.gens:
-            gv = g.v
-            comp = gv - (gv[n - 1] // v1[n - 1]) * euler_v
-            ans_sub = comp.subs({v1[n - 1]: 1})
-            dehom_gens.append(VectorField(ans_sub, S))
-
-        return VectorFieldModule(dehom_gens)
+        return self.differential_kernel(VectorField.laplacian)
 
     def affine_basis(self):
-        """
-        Return an affine-chart basis suitable for planar reconstruction.
-        """
+        """A vector-space basis on the chart with final coordinate equal to one."""
         if not self.gens:
             return VectorFieldModule([])
-
-        S = self.gens[0].S
-        n = len(S.gens())
-
-        from sage.modules.free_module_element import vector
-        if len(self.gens[0]) == n - 1:
-            affine_fields = self
-        else:
-            affine_fields = VectorFieldModule([vector(g.v[:n - 1]) for g in self.dehomogenize().gens])
-
-        return affine_fields.vector_basis()
-
-    def fit(self, A, Obs, verbose=True):
-        """Fit vector fields to observations."""
-        from .fit import fit_vf as _fit_vf
-        return _fit_vf(A, Obs, self, verbose=verbose)
-
-    def fit_vorticity(self, A, Obs, verbose=True):
-        """Fit vector fields to vorticity observations."""
-        from .fit import fit_vorticity as _fit_vorticity
-        return _fit_vorticity(A, Obs, self, verbose=verbose)
+        n = self.gens[0].S.ngens()
+        if all(len(g) == n - 1 for g in self.gens):
+            return self.vector_basis()
+        return VectorFieldModule(g.dehomogenize() for g in self.gens).vector_basis()

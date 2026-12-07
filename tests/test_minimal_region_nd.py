@@ -1,41 +1,24 @@
-"""Tests for the general-dimension minimal-chamber solver ``minimal_region_nd.py``.
+"""General-dimensional affine flats, chamber counts and search routines."""
 
-Pure-Python parts are loaded directly from file (like ``test_minimal_region.py``)
-so they run without Sage; the Sage cross-checks are guarded with
-``require_sage`` (see ``conftest.py``) and run only inside the Sage environment.
-"""
-import importlib.util
-import sys
 from fractions import Fraction
-from pathlib import Path
 
 import pytest
 
 from conftest import require_sage
+from hyperplane_arrangements import minimal_region as mr
+from hyperplane_arrangements import minimal_region_nd as mrnd
+from hyperplane_arrangements import chamber_bounds as bounds, chambers as geometry
 
-_SRC = Path(__file__).resolve().parents[1] / "src" / "hyperplane_arrangements"
-
-
-def _load(modname, filename):
-    spec = importlib.util.spec_from_file_location(modname, _SRC / filename)
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-mrnd = _load("hyperplane_arrangements.minimal_region_nd", "minimal_region_nd.py")
-mr = _load("hyperplane_arrangements.minimal_region", "minimal_region.py")
 
 F = Fraction
 
 
 # --------------------------------------------------------------------------- #
-# region_count_nd
+# Affine chamber counting
 # --------------------------------------------------------------------------- #
 
 def test_region_count_known_values():
-    rc = mrnd.region_count_nd
+    rc = geometry.chamber_count
     assert rc([], []) == 1
     # boolean R^3
     assert rc([(1, 0, 0), (0, 1, 0), (0, 0, 1)], [[F(0)], [F(0)], [F(0)]]) == 8
@@ -55,10 +38,10 @@ def test_region_count_generic_position_r3():
     offsets = [(F(1),), (F(2),), (F(3),), (F(5),), (F(7),)]  # generic offsets
     N = len(normals)
     expected = sum(comb(N, k) for k in range(0, 4))  # 1 + 5 + 10 + 10 = 26
-    assert mrnd.region_count_nd(normals, offsets) == expected
+    assert geometry.chamber_count(normals, offsets) == expected
 
 
-def test_region_count_matches_2d_chamber_count():
+def test_planar_count_matches_mobius_inversion():
     import random
     random.seed(0)
     normals = [(1, 0), (0, 1), (1, 1), (1, -1)]
@@ -67,7 +50,7 @@ def test_region_count_matches_2d_chamber_count():
             tuple(sorted(set(F(random.randint(-2, 2)) for _ in range(random.randint(0, 3)))))
             for _ in normals
         )
-        assert mrnd.region_count_nd(normals, offs) == mr.chamber_count(tuple(normals), offs)
+        assert geometry.chamber_count(normals, offs) == geometry.mobius_region_count(geometry.build_flats(normals, offs), 2)
 
 
 # --------------------------------------------------------------------------- #
@@ -75,9 +58,9 @@ def test_region_count_matches_2d_chamber_count():
 # --------------------------------------------------------------------------- #
 
 def test_minchamber_nd_matches_closed_forms():
-    assert mrnd.minchamber_nd([(1, 0), (0, 1)], [3, 4]) == mr.minchamber_n2((3, 4))
+    assert mrnd.solve_minimal_nd([(1, 0), (0, 1)], [3, 4]).regions == bounds.minchamber_n2((3, 4))
     for m in ([2, 3, 2], [3, 3, 3], [4, 2, 1]):
-        assert mrnd.minchamber_nd([(1, 0), (0, 1), (1, 1)], m) == mr.minchamber_n3(m)
+        assert mrnd.solve_minimal_nd([(1, 0), (0, 1), (1, 1)], m).regions == bounds.minchamber_n3(m)
 
 
 def test_minchamber_nd_matches_2d_solver():
@@ -91,7 +74,7 @@ def test_minchamber_nd_matches_2d_solver():
         ([(1, 0), (0, 1), (1, 1)], [2, 2, 2]),
         ([(1, 0), (0, 1), (1, 1), (1, -1)], [2, 2, 1, 1]),
     ]:
-        assert mrnd.minchamber_nd(normals, m) == full2(normals, m)
+        assert mrnd.solve_minimal_nd(normals, m).regions == full2(normals, m)
 
 
 def test_full_rank_required():
@@ -111,7 +94,8 @@ def test_full_rank_required():
     ([(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1), (1, -1, 0)], [1, 1, 1, 1, 1]),
 ])
 def test_greedy_matches_exhaustive_ell3(normals, m):
-    mrnd.assert_greedy_optimal(normals, m)
+    witness, = mrnd.search_offset_pool(iter(normals), iter(m))
+    assert mrnd.solve_minimal_nd(iter(normals), iter(m)).regions == witness.regions
 
 
 # --------------------------------------------------------------------------- #
@@ -120,7 +104,7 @@ def test_greedy_matches_exhaustive_ell3(normals, m):
 
 def test_region_count_matches_sage():
     require_sage()
-    from hyperplane_arrangements import HyperplaneArrangement as HA
+    from hyperplane_arrangements.affine import to_sage_affine
     cases = [
         ([(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1)], [[F(0)], [F(0)], [F(0)], [F(-1)]]),
         ([(1, 0, 0), (0, 1, 0), (1, 1, 0), (0, 0, 1)], [[F(0), F(2)], [F(0)], [F(1)], [F(0), F(3)]]),
@@ -128,29 +112,30 @@ def test_region_count_matches_sage():
          [[F(0)], [F(1)], [F(2)], [F(3)], [F(0)]]),
     ]
     for normals, offsets in cases:
-        assert mrnd.region_count_nd(normals, offsets) == \
-            HA.n_regions_of_arrangement(normals, offsets)
+        assert geometry.chamber_count(normals, offsets) == \
+            to_sage_affine(normals, offsets).n_regions()
 
 
 def test_cone_roundtrip_and_chamber():
     require_sage()
+    from hyperplane_arrangements.affine import to_sage_affine
     from hyperplane_arrangements import HyperplaneArrangement as HA
 
     normals = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1)]
     m = [2, 1, 1, 1]
     sol = mrnd.solve_minimal_nd(normals, m)
-    A_min = HA.cone_of_arrangement(sol.normals, sol.offsets_by_dir)
+    A_min = HA.cone(sol.normals, sol.offsets_by_dir)
 
-    # cone round-trips through restriction to H_0 = {x_0 = 0}
-    P = A_min.restriction([1, 0, 0, 0])
-    recov = sorted(mrnd.normalize_normal_nd(tuple(int(x) for x in r)) for r in P.mat.rows())
-    orig = sorted(mrnd.normalize_normal_nd(n) for n in normals)
+    # cone round-trips through restriction to its infinity wall
+    P = A_min.restriction(0)
+    recov = sorted(geometry.normalize_normal(tuple(int(x) for x in r)) for r in P.mat.rows())
+    orig = sorted(geometry.normalize_normal(n) for n in normals)
     assert recov == orig
     assert sum(int(x) for x in P.multiplicity) == sum(m)
 
     # chamber(c(B)) = 2 r(B) = Sage n_regions(A_min)
-    r = mrnd.region_count_nd(sol.normals, sol.offsets_by_dir)
-    assert r == HA.n_regions_of_arrangement(sol.normals, sol.offsets_by_dir)
+    r = geometry.chamber_count(sol.normals, sol.offsets_by_dir)
+    assert r == to_sage_affine(sol.normals, sol.offsets_by_dir).n_regions()
     assert int(A_min.n_regions()) == 2 * r
 
 
@@ -161,36 +146,72 @@ def test_minimal_arrangement_end_to_end():
     normals = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1)]
     m = [2, 1, 1, 1]
     Bmin = mrnd.solve_minimal_nd(normals, m)
-    A_min = HA.cone_of_arrangement(Bmin.normals, Bmin.offsets_by_dir)
+    A_min = HA.cone(Bmin.normals, Bmin.offsets_by_dir)
 
     # A_min is minimal
-    res = A_min.minimal_arrangement([1, 0, 0, 0])
-    assert res.is_A_minimal is True
-    assert res.chamber == 2 * Bmin.regions
+    res = A_min.search_restriction()
+    assert res.matches_input is True
+    assert res.cone.n_regions() == 2 * Bmin.regions
 
     # a generic cone with the same (P, m) is NOT minimal (more chambers)
-    A_gen = HA.cone_of_arrangement(
+    A_gen = HA.cone(
         normals, [[F(0), F(7)], [F(0)], [F(0)], [F(13)]]
     )
-    res2 = A_gen.minimal_arrangement([1, 0, 0, 0])
-    assert res2.is_A_minimal is False
-    assert int(A_gen.n_regions()) > res2.chamber
+    res2 = A_gen.search_restriction()
+    assert res2.matches_input is False
+    assert int(A_gen.n_regions()) > res2.cone.n_regions()
 
 
-def test_assert_greedy_optimal_accepts_one_shot_iterators():
-    """Both searches iterate the inputs, so generators must be materialised.
+def test_repeated_and_rescaled_rational_planes_define_the_same_flats():
+    normals = [(F(1, 2), 0, 0), (-2, 0, 0), (0, 1, 0)]
+    offsets = [[F(1, 2), F(1, 2)], [-2], [0]]
+    flats = geometry.build_flats(normals, offsets)
+    assert len(flats) == 4
+    assert sorted(f.rank for f in flats) == [0, 1, 1, 2]
+    assert geometry.mobius_region_count(list(reversed(flats)), 3) == 4
+    assert geometry.chamber_count(normals, offsets) == 4
+    for flat in flats:
+        assert len(flat.hull) == 3 - flat.rank
+        for row in flat.key:
+            assert sum(x*y for x, y in zip(row, flat.witness)) == row[-1]
+            assert all(sum(x*y for x, y in zip(row, v)) == 0 for v in flat.hull)
 
-    Passing generators used to leave the exhaustive oracle with empty inputs,
-    which silently made the assertion vacuous.
-    """
-    normals = [(1, 0), (0, 1), (1, 1)]
-    counts = [2, 1, 1]
-    expected = mrnd.assert_greedy_optimal(normals, counts)
-    from_iterators = mrnd.assert_greedy_optimal(iter(normals), iter(counts))
-    assert from_iterators == expected
+
+@pytest.mark.parametrize("normals, offsets", [
+    ([(1, 0)], []), ([], [[0]]), ([(1,), (0, 1)], [[0], [0]]),
+    ([(0, 0)], [[0]])
+])
+def test_region_counts_reject_inconsistent_equations(normals, offsets):
+    with pytest.raises(ValueError):
+        geometry.chamber_count(normals, offsets)
 
 
-def test_minchamber_nd_and_solve_minimal_nd_agree():
-    normals = [(1, 0), (0, 1), (1, 1)]
-    counts = [2, 2, 1]
-    assert mrnd.minchamber_nd(normals, counts) == mrnd.solve_minimal_nd(normals, counts).regions
+def test_pool_minimum_can_exclude_zero_in_the_first_direction():
+    normals = [(1, 0), (0, 1), (1, -2)]
+    counts = (1, 2, 2)
+    # Verify the witness using the independent planar chamber count.
+    sol, = mrnd.search_offset_pool(normals, counts, pool=(0, 1, 2))
+    assert sol.regions == 12 == geometry.chamber_count(sol.normals, sol.offsets_by_dir)
+    assert 0 not in sol.offsets_by_dir[0]
+    assert mrnd.search_offset_pool(normals, counts, pool=(0, 1, 2), pin_origin=True)[0].regions == 13
+    solutions = mrnd.search_offset_pool(normals, counts, pool=(0, 1, 2), all_minimizers=True)
+    assert sol in solutions and all(s.regions == 12 for s in solutions)
+
+
+def test_exact_pool_distinctness_limits_and_zero_multiplicities():
+    half = F(1, 2)
+    witness, = mrnd.search_offset_pool(
+        [(1, 0), (0, 1)], [0, 2], pool=(0, half, half), pin_origin=True)
+    assert witness.regions == 3 and witness.offsets_by_dir == ((), (0, half))
+    assert mrnd.solve_minimal_nd([(1, 0), (0, 1)], [0, 0]).regions == 1
+    with pytest.raises(ValueError, match="exceed"):
+        mrnd.search_offset_pool([(1,)], [30], pool=range(60), max_configs=10)
+    for count in (-1, F(1, 2)):
+        with pytest.raises(ValueError, match="multiplicity"):
+            geometry.merge_normals([(1,)], [count])
+
+
+def test_rational_directions_in_minimum_search():
+    assert geometry.normalize_normal((F(-1, 2), F(1, 3))) == (3, -2)
+    solver = mrnd.GreedyCutAllSolverND([(F(-1, 2), F(1, 3)), (0, 1)], (2, 2))
+    assert solver.solve_all()[(2, 2)].regions == 9

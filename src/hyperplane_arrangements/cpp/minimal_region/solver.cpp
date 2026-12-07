@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <cstdlib>
+#include <exception>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -43,30 +44,26 @@ inline int64_t checked_int128_to_int64(__int128 value, const char* context) {
     return static_cast<int64_t>(value);
 }
 
+inline uint64_t magnitude(int64_t value) {
+    return value < 0 ? uint64_t(0) - static_cast<uint64_t>(value) : static_cast<uint64_t>(value);
+}
+
 struct Rational {
     int64_t num = 0;
     int64_t den = 1;
 
     Rational() = default;
     explicit Rational(int64_t n) : num(n), den(1) {}
-    Rational(int64_t n, int64_t d) { set(n, d); }
-
-    void set(int64_t n, int64_t d) {
-        if (d == 0) {
-            throw std::runtime_error("Rational denominator cannot be zero");
-        }
+    // Callers cancel common factors before narrowing the result.
+    static Rational from_reduced(__int128 n, __int128 d) {
         if (d < 0) {
             n = -n;
             d = -d;
         }
-        if (n == 0) {
-            num = 0;
-            den = 1;
-            return;
-        }
-        int64_t g = std::gcd(std::llabs(n), d);
-        num = n / g;
-        den = d / g;
+        Rational result;
+        result.num = checked_int128_to_int64(n, "rational numerator");
+        result.den = checked_int128_to_int64(d, "rational denominator");
+        return result;
     }
 
     std::string to_string() const {
@@ -102,11 +99,8 @@ inline Rational mul_int(const Rational& r, int64_t k) {
     if (k == 0 || r.num == 0) {
         return Rational(0);
     }
-    int64_t g = std::gcd(std::llabs(k), r.den);
-    int64_t k2 = k / g;
-    int64_t den = r.den / g;
-    __int128 num = static_cast<__int128>(r.num) * k2;
-    return Rational(checked_int128_to_int64(num, "mul_int numerator"), den);
+    const int64_t g = std::gcd(magnitude(k), static_cast<uint64_t>(r.den));
+    return Rational::from_reduced(static_cast<__int128>(r.num) * (k / g), r.den / g);
 }
 
 inline Rational div_int(const Rational& r, int64_t k) {
@@ -116,41 +110,29 @@ inline Rational div_int(const Rational& r, int64_t k) {
     if (r.num == 0) {
         return Rational(0);
     }
-    int64_t kk = k;
-    int64_t num = r.num;
-    if (kk < 0) {
-        kk = -kk;
-        num = -num;
+    const __int128 g = std::gcd(magnitude(r.num), magnitude(k));
+    return Rational::from_reduced(r.num / g, r.den * (k / g));
+}
+
+inline Rational add_rationals(const Rational& lhs, const Rational& rhs, int sign) {
+    const int64_t g = std::gcd(lhs.den, rhs.den);
+    const int64_t lhs_mul = rhs.den / g;
+    const __int128 n = static_cast<__int128>(lhs.num) * lhs_mul
+                     + sign * (static_cast<__int128>(rhs.num) * (lhs.den / g));
+    if (n == 0) {
+        return Rational(0);
     }
-    int64_t g = std::gcd(std::llabs(num), kk);
-    num /= g;
-    kk /= g;
-    __int128 den = static_cast<__int128>(r.den) * kk;
-    return Rational(num, checked_int128_to_int64(den, "div_int denominator"));
+    // With coprime input fractions the only remaining common factor divides g.
+    const int64_t cancel = std::gcd(static_cast<int64_t>(n % g), g);
+    return Rational::from_reduced(n / cancel, static_cast<__int128>(lhs.den / cancel) * lhs_mul);
 }
 
 inline Rational operator+(const Rational& lhs, const Rational& rhs) {
-    int64_t g = std::gcd(lhs.den, rhs.den);
-    int64_t lhs_mul = rhs.den / g;
-    int64_t rhs_mul = lhs.den / g;
-    __int128 n = static_cast<__int128>(lhs.num) * lhs_mul + static_cast<__int128>(rhs.num) * rhs_mul;
-    __int128 d = static_cast<__int128>(lhs.den) * lhs_mul;
-    return Rational(
-        checked_int128_to_int64(n, "operator+ numerator"),
-        checked_int128_to_int64(d, "operator+ denominator")
-    );
+    return add_rationals(lhs, rhs, 1);
 }
 
 inline Rational operator-(const Rational& lhs, const Rational& rhs) {
-    int64_t g = std::gcd(lhs.den, rhs.den);
-    int64_t lhs_mul = rhs.den / g;
-    int64_t rhs_mul = lhs.den / g;
-    __int128 n = static_cast<__int128>(lhs.num) * lhs_mul - static_cast<__int128>(rhs.num) * rhs_mul;
-    __int128 d = static_cast<__int128>(lhs.den) * lhs_mul;
-    return Rational(
-        checked_int128_to_int64(n, "operator- numerator"),
-        checked_int128_to_int64(d, "operator- denominator")
-    );
+    return add_rationals(lhs, rhs, -1);
 }
 
 struct Point {
@@ -526,168 +508,98 @@ private:
     }
 };
 
-// 最終的な解（互換性のための1つ目の配置 + 全ての最小配置）
 struct SolutionConfig {
     std::vector<std::vector<Rational>> lines;
     std::vector<Point> seeds;
 };
 
-struct Solution {
-    int regions = 0;
-    std::vector<Normal> normals;
-    std::vector<std::vector<Rational>> lines_by_dir;
-    std::vector<Point> seed_points;
-    std::vector<SolutionConfig> configs; // 追加: 全ての最小配置
-};
-
-// 探索中に保持するベストな記録
 struct BestRecord {
-    int regions = 0;
+    int64_t regions = 0;
+    // The first configuration is the representative. Subsequent ones are ties.
     std::vector<SolutionConfig> configs;
 };
 
+void write_results_header(std::ostream& out, const std::vector<Normal>& normals) {
+    out << "{\n  \"normals\": [";
+    for (std::size_t i = 0; i < normals.size(); ++i) {
+        if (i) out << ", ";
+        out << '[' << normals[i].first << ", " << normals[i].second << ']';
+    }
+    out << "],\n  \"results\": [\n";
+}
+constexpr char result_footer[] = "  ]\n}\n";
+
+// Rational::to_string contains only decimal integer characters and '/'.
+void write_config_fields(std::ostream& out, const SolutionConfig& config) {
+    out << "\"offsets_by_dir\": [";
+    for (std::size_t i = 0; i < config.lines.size(); ++i) {
+        if (i) out << ", ";
+        out << '[';
+        for (std::size_t j = 0; j < config.lines[i].size(); ++j) {
+            if (j) out << ", ";
+            out << '"' << config.lines[i][j].to_string() << '"';
+        }
+        out << ']';
+    }
+    out << "], \"seed_points\": [";
+    bool first = true;
+    for (const Point& p : config.seeds) {
+        if (p.x.num == 0 && p.y.num == 0) continue;
+        if (!first) out << ", ";
+        out << "[\"" << p.x.to_string() << "\", \"" << p.y.to_string() << "\"]";
+        first = false;
+    }
+    out << ']';
+}
+
+void write_result(std::ostream& out, const std::vector<int>& counts, const BestRecord& record) {
+    out << "    {\"counts\": [";
+    for (std::size_t i = 0; i < counts.size(); ++i) {
+        if (i) out << ", ";
+        out << counts[i];
+    }
+    out << "], \"regions\": " << record.regions << ", ";
+    write_config_fields(out, record.configs.front());
+    if (record.configs.size() > 1) {
+        out << ", \"alternatives\": [";
+        for (std::size_t i = 1; i < record.configs.size(); ++i) {
+            if (i != 1) out << ", ";
+            out << '{';
+            write_config_fields(out, record.configs[i]);
+            out << '}';
+        }
+        out << ']';
+    }
+    out << '}';
+}
+
+// Keep the output a complete JSON document after each finalized count vector.
 class IncrementalJsonWriter {
 public:
-    IncrementalJsonWriter(const std::string& path, const std::vector<Normal>& normals, bool return_all_minimal) : out_(path, std::ios::out | std::ios::trunc), return_all_minimal_(return_all_minimal) {
-        if (!out_) {
-            throw std::runtime_error("Failed to open output file");
-        }
-        out_ << "{\n";
-        out_ << "  \"normals\": [";
-        for (std::size_t i = 0; i < normals.size(); ++i) {
-            if (i > 0) {
-                out_ << ", ";
-            }
-            out_ << "[" << normals[i].first << ", " << normals[i].second << "]";
-        }
-        out_ << "],\n";
-        out_ << "  \"results\": [\n";
-        footer_pos_ = out_.tellp();
-        out_ << "  ]\n}\n";
-        out_.flush();
+    IncrementalJsonWriter(const std::string& path, const std::vector<Normal>& normals)
+        : out_(path, std::ios::out | std::ios::trunc) {
+        out_.exceptions(std::ios::failbit | std::ios::badbit);
+        write_results_header(out_, normals);
+        finish_snapshot();
     }
 
     void append_result(const std::vector<int>& counts, const BestRecord& record) {
         out_.seekp(footer_pos_);
-        if (!out_) {
-            throw std::runtime_error("Failed to seek while streaming JSON output");
-        }
-        if (has_results_) {
-            out_ << ",\n";
-        }
-        write_result_object(out_, counts, record);
-        out_ << "\n";
-        footer_pos_ = out_.tellp();
-        out_ << "  ]\n}\n";
-        out_.flush();
+        if (has_results_) out_ << ",\n";
+        write_result(out_, counts, record);
         has_results_ = true;
+        finish_snapshot();
     }
 
 private:
-    static void write_json_string(std::ostream& os, const std::string& s) {
-        os << '"';
-        for (char c : s) {
-            switch (c) {
-                case '\\': os << "\\\\"; break;
-                case '"': os << "\\\""; break;
-                case '\n': os << "\\n"; break;
-                case '\r': os << "\\r"; break;
-                case '\t': os << "\\t"; break;
-                default: os << c; break;
-            }
-        }
-        os << '"';
-    }
-
-    static bool is_origin(const Point& p) {
-        return p.x.num == 0 && p.y.num == 0;
-    }
-
-    void write_result_object(std::ostream& os, const std::vector<int>& counts, const BestRecord& record) {
-        os << "    {\n";
-        os << "      \"counts\": [";
-        for (std::size_t j = 0; j < counts.size(); ++j) {
-            if (j > 0) {
-                os << ", ";
-            }
-            os << counts[j];
-        }
-        os << "],\n";
-        os << "      \"regions\": " << record.regions << ",\n";
-
-        const auto& first_config = record.configs.front();
-        os << "      \"seed_points\": [";
-        bool first_seed = true;
-        for (const Point& seed : first_config.seeds) {
-            if (seed.x.num == 0 && seed.y.num == 0) { continue; }
-            if (!first_seed) { os << ", "; }
-            os << "[";
-            write_json_string(os, seed.x.to_string());
-            os << ", ";
-            write_json_string(os, seed.y.to_string());
-            os << "]";
-            first_seed = false;
-        }
-        os << "],\n";
-
-        os << "      \"lines_by_dir\": [";
-        for (std::size_t d = 0; d < first_config.lines.size(); ++d) {
-            if (d > 0) { os << ", "; }
-            os << "[";
-            for (std::size_t k = 0; k < first_config.lines[d].size(); ++k) {
-                if (k > 0) { os << ", "; }
-                write_json_string(os, first_config.lines[d][k].to_string());
-            }
-            os << "]";
-        }
-        os << "]";
-
-        if (return_all_minimal_) {
-            os << ",\n      \"configs\": [\n";
-            for (std::size_t c = 0; c < record.configs.size(); ++c) {
-                const auto& config = record.configs[c];
-                os << "        {\n";
-                os << "          \"seed_points\": [";
-                first_seed = true;
-                for (const Point& seed : config.seeds) {
-                    if (seed.x.num == 0 && seed.y.num == 0) { continue; }
-                    if (!first_seed) { os << ", "; }
-                    os << "[";
-                    write_json_string(os, seed.x.to_string());
-                    os << ", ";
-                    write_json_string(os, seed.y.to_string());
-                    os << "]";
-                    first_seed = false;
-                }
-                os << "],\n";
-                os << "          \"lines_by_dir\": [";
-                for (std::size_t d = 0; d < config.lines.size(); ++d) {
-                    if (d > 0) { os << ", "; }
-                    os << "[";
-                    for (std::size_t k = 0; k < config.lines[d].size(); ++k) {
-                        if (k > 0) { os << ", "; }
-                        write_json_string(os, config.lines[d][k].to_string());
-                    }
-                    os << "]";
-                }
-                os << "]\n";
-                os << "        }";
-                if (c + 1 < record.configs.size()) {
-                    os << ",";
-                }
-                os << "\n";
-            }
-            os << "      ]\n";
-        } else {
-            os << "\n";
-        }
-        os << "    }";
+    void finish_snapshot() {
+        footer_pos_ = out_.tellp();
+        out_ << '\n' << result_footer << std::flush;
     }
 
     std::ofstream out_;
     std::streampos footer_pos_{};
     bool has_results_ = false;
-    bool return_all_minimal_ = false;
 };
 
 struct VectorIntHash {
@@ -699,6 +611,8 @@ struct VectorIntHash {
         return seed;
     }
 };
+
+using BestMap = std::unordered_map<std::vector<int>, BestRecord, VectorIntHash>;
 
 struct DotKey {
     int dir = 0;
@@ -738,29 +652,6 @@ struct InterKeyHash {
         hash_combine(seed, RationalHash{}(key.c2));
         return seed;
     }
-};
-
-struct MoveKey {
-    int dir = 0;
-    Rational c;
-};
-
-inline bool operator==(const MoveKey& lhs, const MoveKey& rhs) {
-    return lhs.dir == rhs.dir && lhs.c == rhs.c;
-}
-
-struct MoveKeyHash {
-    std::size_t operator()(const MoveKey& key) const {
-        std::size_t seed = 0;
-        hash_combine(seed, std::hash<int>{}(key.dir));
-        hash_combine(seed, RationalHash{}(key.c));
-        return seed;
-    }
-};
-
-struct MoveData {
-    int delta = 0;
-    std::vector<Point> new_points;
 };
 
 struct StateKey {
@@ -859,7 +750,6 @@ inline Fingerprint fingerprint_words(const std::vector<int64_t>& v) {
 
 class FinalizedResultCollector {
 public:
-    using BestMap = std::unordered_map<std::vector<int>, BestRecord, VectorIntHash>;
 
     FinalizedResultCollector(
         std::vector<std::vector<int>> task_start_counts,
@@ -1218,14 +1108,12 @@ inline Normal normalize_normal(int64_t nx, int64_t ny) {
     if (nx == 0 && ny == 0) {
         throw std::runtime_error("Normal (0,0) is invalid");
     }
-    int64_t g = std::gcd(std::llabs(nx), std::llabs(ny));
-    nx /= g;
-    ny /= g;
+    __int128 divisor = std::gcd(magnitude(nx), magnitude(ny));
     if (nx < 0 || (nx == 0 && ny < 0)) {
-        nx = -nx;
-        ny = -ny;
+        divisor = -divisor;
     }
-    return {nx, ny};
+    return {checked_int128_to_int64(nx / divisor, "normalized normal"),
+            checked_int128_to_int64(ny / divisor, "normalized normal")};
 }
 
 inline std::pair<std::vector<Normal>, std::vector<int>> merge_normals(
@@ -1247,6 +1135,9 @@ inline std::pair<std::vector<Normal>, std::vector<int>> merge_normals(
             merged_max.push_back(max_counts[i]);
             index_by_normal.emplace(nn, idx);
         } else {
+            if (max_counts[i] > std::numeric_limits<int>::max() - merged_max[it->second]) {
+                throw std::overflow_error("merged multiplicity exceeds INT_MAX");
+            }
             merged_max[it->second] += max_counts[i];
         }
     }
@@ -1255,7 +1146,6 @@ inline std::pair<std::vector<Normal>, std::vector<int>> merge_normals(
 
 class GreedyCutAllSolver {
 private:
-    using BestMap = std::unordered_map<std::vector<int>, BestRecord, VectorIntHash>;
 
     struct PairCoeff {
         int64_t a1 = 0;
@@ -1269,7 +1159,7 @@ private:
     struct Move {
         int dir = 0;
         Rational c;
-        int delta = 0;
+        int64_t delta = 0;
         std::vector<Point> new_points;
     };
 
@@ -1277,7 +1167,7 @@ private:
         std::vector<std::vector<Rational>> lines;
         std::vector<Point> points;
         std::vector<Point> seeds;
-        int regions = 1;
+        int64_t regions = 1;
         int depth = 0;
     };
 
@@ -1289,17 +1179,6 @@ public:
         max_counts_ = std::move(merged.second);
         m_ = static_cast<int>(normals_.size());
 
-        bool has_horizontal_normal = false;
-        for (const auto& n : normals_) {
-            if (n.first == 0 && n.second == 1) {
-                has_horizontal_normal = true;
-                break;
-            }
-        }
-        if (!has_horizontal_normal) {
-            throw std::runtime_error("normals must include (0, 1)");
-        }
-
         pair_coeffs_.assign(m_, std::vector<PairCoeff>(m_));
         for (int i = 0; i < m_; ++i) {
             const auto [a1, b1] = normals_[i];
@@ -1310,24 +1189,26 @@ public:
                 coeff.b1 = b1;
                 coeff.a2 = a2;
                 coeff.b2 = b2;
-                coeff.det = a1 * b2 - a2 * b1;
+                coeff.det = checked_int128_to_int64(
+                    static_cast<__int128>(a1) * b2 - static_cast<__int128>(a2) * b1,
+                    "normal determinant");
                 coeff.valid = true;
                 pair_coeffs_[i][j] = coeff;
             }
         }
     }
 
-    std::vector<std::pair<std::vector<int>, Solution>> solve_all() {
+    BestMap solve_all() {
         reset_search_context();
         dfs(initial_state(), 1.0);
-        return build_solutions(best_for_counts_);
+        return std::move(best_for_counts_);
     }
 
     const std::vector<Normal>& merged_normals() const {
         return normals_;
     }
 
-    std::vector<std::pair<std::vector<int>, Solution>> solve_partitioned(int split_depth, bool show_progress, IncrementalJsonWriter* writer) {
+    BestMap solve_partitioned(int split_depth, bool show_progress, IncrementalJsonWriter* writer) {
         const int effective_split_depth = choose_frontier_split_depth(1, split_depth);
         if (show_progress) {
             std::cerr << "[progress] building frontier: split_depth=" << effective_split_depth << ", mode=serial\n";
@@ -1345,7 +1226,7 @@ public:
             if (show_progress) {
                 std::cerr << "[progress] search completed during frontier expansion\n";
             }
-            return build_solutions(collector.take_merged());
+            return collector.take_merged();
         }
 
         if (show_progress) {
@@ -1364,10 +1245,10 @@ public:
         }
         monitor.stop();
         set_progress_sink(nullptr, 0);
-        return build_solutions(collector.take_merged());
+        return collector.take_merged();
     }
 
-    std::vector<std::pair<std::vector<int>, Solution>> solve_all_parallel(
+    BestMap solve_all_parallel(
         int num_threads,
         int split_depth,
         bool show_progress,
@@ -1401,7 +1282,7 @@ public:
             if (debug_parallel) {
                 std::cerr << "[parallel] frontier=0, returning prefix results\n";
             }
-            return build_solutions(collector.take_merged());
+            return collector.take_merged();
         }
 
         int workers = std::min(num_threads, static_cast<int>(frontier.size()));
@@ -1422,23 +1303,30 @@ public:
                       << ", split_depth=" << split_depth
                       << ", shared_depth_limit=" << shared_depth_limit << "\n";
         }
+        std::vector<std::exception_ptr> worker_errors(workers);
+        std::atomic<bool> failed{false};
         std::vector<std::thread> threads;
         threads.reserve(workers);
 
         for (int w = 0; w < workers; ++w) {
             threads.emplace_back([&, w]() {
-                GreedyCutAllSolver worker_solver(normals_, max_counts_, return_all_minimal_, use_hash_dedup_);
-                if (show_progress) {
-                    worker_solver.set_progress_sink(monitor.ticks_ptr(), monitor.subtree_ticks());
-                }
-                while (true) {
-                    std::size_t idx = next_index.fetch_add(1);
-                    if (idx >= frontier.size()) {
-                        break;
+                try {
+                    GreedyCutAllSolver worker_solver(normals_, max_counts_, return_all_minimal_, use_hash_dedup_);
+                    if (show_progress) {
+                        worker_solver.set_progress_sink(monitor.ticks_ptr(), monitor.subtree_ticks());
                     }
-                    ++task_counts[static_cast<std::size_t>(w)];
-                    BestMap partial = worker_solver.solve_subtree(frontier[idx], &shared_visited, shared_depth_limit);
-                    collector.complete_task(idx, std::move(partial));
+                    while (!failed.load()) {
+                        std::size_t idx = next_index.fetch_add(1);
+                        if (idx >= frontier.size()) {
+                            break;
+                        }
+                        ++task_counts[static_cast<std::size_t>(w)];
+                        BestMap partial = worker_solver.solve_subtree(frontier[idx], &shared_visited, shared_depth_limit);
+                        collector.complete_task(idx, std::move(partial));
+                    }
+                } catch (...) {
+                    worker_errors[w] = std::current_exception();
+                    failed.store(true);
                 }
             });
         }
@@ -1446,6 +1334,11 @@ public:
             t.join();
         }
         monitor.stop();
+        for (const auto& error : worker_errors) {
+            if (error) {
+                std::rethrow_exception(error);
+            }
+        }
 
         if (debug_parallel) {
             std::cerr << "[parallel] task_counts=[";
@@ -1457,7 +1350,7 @@ public:
             }
             std::cerr << "]\n";
         }
-        return build_solutions(collector.take_merged());
+        return collector.take_merged();
     }
 
 private:
@@ -1485,7 +1378,7 @@ private:
     void record_into_map(
         BestMap& target,
         const std::vector<int>& counts,
-        int regions,
+        int64_t regions,
         const std::vector<std::vector<Rational>>& lines,
         const std::vector<Point>& seeds
     ) {
@@ -1582,7 +1475,7 @@ private:
             return 4;
         }
         int depth = 2;
-        int t = 1;
+        int64_t t = 1;
         while (t < num_threads) {
             depth += 2;
             t <<= 1;
@@ -1596,31 +1489,6 @@ private:
             counts[i] = static_cast<int>(lines[i].size());
         }
         return counts;
-    }
-
-    std::vector<std::pair<std::vector<int>, Solution>> build_solutions(const BestMap& best_map) const {
-        std::vector<std::pair<std::vector<int>, Solution>> result;
-        result.reserve(best_map.size());
-        for (const auto& [counts, record] : best_map) {
-            Solution sol;
-            sol.regions = record.regions;
-            sol.normals = normals_;
-            const auto& first_config = record.configs.front();
-            sol.lines_by_dir = first_config.lines;
-            for (const auto& p : first_config.seeds) {
-                if (!(p == origin())) {
-                    sol.seed_points.push_back(p);
-                }
-            }
-            if (return_all_minimal_) {
-                sol.configs = record.configs;
-            }
-            result.push_back({counts, std::move(sol)});
-        }
-        std::sort(result.begin(), result.end(), [](const auto& lhs, const auto& rhs) {
-            return lhs.first < rhs.first;
-        });
-        return result;
     }
 
     BestMap solve_subtree(const SearchState& start, SharedVisited* shared_visited, int shared_depth_limit) {
@@ -1724,7 +1592,7 @@ private:
                 }
                 // std::unordered_setを避け、vectorのsort & uniqueを利用
                 sort_and_unique_points(new_points);
-                moves.push_back(Move{i, c, static_cast<int>(new_points.size()) + 1, std::move(new_points)});
+                moves.push_back(Move{i, c, static_cast<int64_t>(new_points.size()) + 1, std::move(new_points)});
             }
         }
         std::sort(moves.begin(), moves.end(), [](const Move& lhs, const Move& rhs) {
@@ -1751,7 +1619,7 @@ private:
     }
 
     std::optional<SearchState> make_seed_child(const SearchState& state, const std::vector<int>& counts) {
-        auto seed = next_seed_point(state.lines, counts, state.seeds);
+        auto seed = next_seed_point(state.lines, counts);
         if (!seed.has_value() || contains_point(state.points, *seed)) {
             return std::nullopt;
         }
@@ -1821,8 +1689,7 @@ private:
 
     std::optional<Point> next_seed_point(
         const std::vector<std::vector<Rational>>& lines,
-        const std::vector<int>& counts,
-        const std::vector<Point>& seeds
+        const std::vector<int>& counts
     ) {
         std::vector<int> active_dirs;
         for (int i = 0; i < m_; ++i) {
@@ -1834,46 +1701,12 @@ private:
             return std::nullopt;
         }
 
-        std::unordered_set<Point, PointHash> used_seeds(seeds.begin(), seeds.end());
-        std::unordered_set<Point, PointHash> intersections;
-        for (int i = 0; i < m_; ++i) {
-            if (lines[i].empty()) {
-                continue;
-            }
-            for (int j = i + 1; j < m_; ++j) {
-                if (lines[j].empty()) {
-                    continue;
-                }
-                for (const Rational& c : lines[i]) {
-                    for (const Rational& c2 : lines[j]) {
-                        std::optional<Point> pt = intersection_at(i, c, j, c2);
-                        if (pt.has_value()) {
-                            intersections.insert(*pt);
-                        }
-                    }
-                }
-            }
-        }
-
-        std::vector<std::unordered_set<Rational, RationalHash>> blocked_offsets(m_);
-        for (int i : active_dirs) {
-            auto& blocked = blocked_offsets[i];
-            for (const auto& p : intersections) {
-                blocked.insert(dot_at(i, p));
-            }
-        }
-
-        auto candidate_ok = [&](const Point& candidate) -> bool {
-            if (used_seeds.find(candidate) != used_seeds.end()) {
-                return false;
-            }
+        // With no legal moves left, every previous seed and crossing lies
+        // on an existing line in every active direction. Testing membership
+        // in those lines also excludes all their blocked projections.
+        auto candidate_ok = [&](const Point& candidate) {
             for (int i = 0; i < m_; ++i) {
                 if (contains_offset(lines[i], dot_at(i, candidate))) {
-                    return false;
-                }
-            }
-            for (int i : active_dirs) {
-                if (blocked_offsets[i].find(dot_at(i, candidate)) != blocked_offsets[i].end()) {
                     return false;
                 }
             }
@@ -1975,21 +1808,6 @@ std::string read_file(const std::string& path) {
     return text;
 }
 
-void print_json_string(std::ostream& os, const std::string& s) {
-    os << '"';
-    for (char c : s) {
-        switch (c) {
-            case '\\': os << "\\\\"; break;
-            case '"': os << "\\\""; break;
-            case '\n': os << "\\n"; break;
-            case '\r': os << "\\r"; break;
-            case '\t': os << "\\t"; break;
-            default: os << c; break;
-        }
-    }
-    os << '"';
-}
-
 std::vector<Normal> parse_normals(const JsonValue& root) {
     const auto& arr = root.require_key("normals").as_array("normals");
     std::vector<Normal> normals;
@@ -2063,107 +1881,18 @@ std::string parse_optional_string(const JsonValue& root, const std::string& key,
     return v->string_value;
 }
 
-void print_results_json(
-    std::ostream& os,
-    const std::vector<std::pair<std::vector<int>, Solution>>& results,
-    const std::vector<Normal>& merged_normals
-) {
-    os << "{\n";
-
-    os << "  \"normals\": [";
-    for (std::size_t i = 0; i < merged_normals.size(); ++i) {
-        if (i > 0) {
-            os << ", ";
-        }
-        os << "[" << merged_normals[i].first << ", " << merged_normals[i].second << "]";
+void print_results_json(std::ostream& out, const BestMap& results,
+                        const std::vector<Normal>& normals) {
+    write_results_header(out, normals);
+    std::vector<std::vector<int>> counts;
+    counts.reserve(results.size());
+    for (const auto& entry : results) counts.push_back(entry.first);
+    std::sort(counts.begin(), counts.end());
+    for (std::size_t i = 0; i < counts.size(); ++i) {
+        if (i) out << ",\n";
+        write_result(out, counts[i], results.at(counts[i]));
     }
-    os << "],\n";
-
-    os << "  \"results\": [\n";
-    for (std::size_t i = 0; i < results.size(); ++i) {
-        const auto& counts = results[i].first;
-        const auto& sol = results[i].second;
-        os << "    {\n";
-        os << "      \"counts\": [";
-        for (std::size_t j = 0; j < counts.size(); ++j) {
-            if (j > 0) {
-                os << ", ";
-            }
-            os << counts[j];
-        }
-        os << "],\n";
-        os << "      \"regions\": " << sol.regions << ",\n";
-
-        os << "      \"seed_points\": [";
-        for (std::size_t j = 0; j < sol.seed_points.size(); ++j) {
-            if (j > 0) {
-                os << ", ";
-            }
-            os << "[";
-            print_json_string(os, sol.seed_points[j].x.to_string());
-            os << ", ";
-            print_json_string(os, sol.seed_points[j].y.to_string());
-            os << "]";
-        }
-        os << "],\n";
-
-        os << "      \"lines_by_dir\": [";
-        for (std::size_t d = 0; d < sol.lines_by_dir.size(); ++d) {
-            if (d > 0) { os << ", "; }
-            os << "[";
-            for (std::size_t k = 0; k < sol.lines_by_dir[d].size(); ++k) {
-                if (k > 0) { os << ", "; }
-                print_json_string(os, sol.lines_by_dir[d][k].to_string());
-            }
-            os << "]";
-        }
-        os << "]";
-
-        if (!sol.configs.empty()) {
-            os << ",\n      \"configs\": [\n";
-            for (std::size_t c = 0; c < sol.configs.size(); ++c) {
-                const auto& config = sol.configs[c];
-                os << "        {\n";
-                os << "          \"seed_points\": [";
-                bool first_seed = true;
-                for (const Point& seed : config.seeds) {
-                    if (seed.x.num == 0 && seed.y.num == 0) { continue; }
-                    if (!first_seed) { os << ", "; }
-                    os << "[";
-                    print_json_string(os, seed.x.to_string());
-                    os << ", ";
-                    print_json_string(os, seed.y.to_string());
-                    os << "]";
-                    first_seed = false;
-                }
-                os << "],\n";
-                os << "          \"lines_by_dir\": [";
-                for (std::size_t d = 0; d < config.lines.size(); ++d) {
-                    if (d > 0) { os << ", "; }
-                    os << "[";
-                    for (std::size_t k = 0; k < config.lines[d].size(); ++k) {
-                        if (k > 0) { os << ", "; }
-                        print_json_string(os, config.lines[d][k].to_string());
-                    }
-                    os << "]";
-                }
-                os << "]\n";
-                os << "        }";
-                if (c + 1 < sol.configs.size()) { os << ","; }
-                os << "\n";
-            }
-            os << "      ]\n";
-        } else {
-            os << "\n";
-        }
-        os << "    }";
-        if (i + 1 < results.size()) {
-            os << ",";
-        }
-        os << "\n";
-    }
-    os << "  ]\n";
-    os << "}\n";
+    out << '\n' << result_footer;
 }
 
 }  // namespace
@@ -2209,7 +1938,7 @@ int main(int argc, char* argv[]) {
         GreedyCutAllSolver solver(normals, max_counts, return_all_minimal, use_hash_dedup);
         std::optional<IncrementalJsonWriter> incremental_writer;
         if (argc == 3) {
-            incremental_writer.emplace(argv[2], solver.merged_normals(), return_all_minimal);
+            incremental_writer.emplace(argv[2], solver.merged_normals());
         }
 
         auto results = (threads > 1)
@@ -2218,21 +1947,9 @@ int main(int argc, char* argv[]) {
                 ? solver.solve_partitioned(split_depth, progress, incremental_writer ? &*incremental_writer : nullptr)
                 : solver.solve_all());
 
-        std::vector<Normal> merged_normals;
-        if (!results.empty()) {
-            merged_normals = results.front().second.normals;
+        if (!incremental_writer) {
+            print_results_json(std::cout, results, solver.merged_normals());
         }
-
-        if (argc == 3) {
-            std::ofstream out(argv[2]);
-            if (!out) {
-                throw std::runtime_error("Failed to open output file");
-            }
-            print_results_json(out, results, merged_normals);
-        } else {
-            print_results_json(std::cout, results, merged_normals);
-        }
-
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "Error: " << e.what() << "\n";

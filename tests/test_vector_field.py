@@ -10,6 +10,22 @@ from sage.all import QQ, matrix
 from hyperplane_arrangements import HyperplaneArrangement, VectorField, VectorFieldModule
 
 
+def test_sparse_vector_basis_and_multiplication_over_the_input_field():
+    from sage.all import GF, PolynomialRing
+
+    K = GF(3)
+    S = PolynomialRing(K, 'x', 4)
+    x, y, z, t = S.gens()
+    u = VectorField([x**9, 0, y*z**8, 0], S)
+    v = VectorField([0, t**9, 0, 0], S)
+    zero = VectorField([0] * 4, S)
+    M = VectorFieldModule([zero, u, 2*u, v, u + v])
+    assert [w.v for w in M.vector_basis()] == [u.v, v.v]
+    assert len(M.graded_component(9)) == 2
+    multiplication = VectorFieldModule([u, v]).image_lambda(4)
+    assert multiplication.base_ring() is K and multiplication.rank() == 8
+
+
 @pytest.fixture(scope="module")
 def boolean_plus_diagonal():
     """The rank-3 SPOG arrangement ``xyz(x + y + z)``."""
@@ -45,7 +61,6 @@ def test_graded_component_matches_when_generators_are_sorted(boolean_plus_diagon
 
 
 def test_vector_field_supports_copy_and_deepcopy(boolean_plus_diagonal):
-    """``__getattr__`` must not recurse when ``_u`` is not yet bound."""
     theta = boolean_plus_diagonal.minimal_generators()[0]
     assert copy.copy(theta).v == theta.v
     assert copy.deepcopy(theta).v == theta.v
@@ -70,9 +85,18 @@ def test_harmonic_constrains_every_component(boolean_plus_diagonal):
         assert all(component == 0 for component in laplacian)
 
 
-def test_divergence_free_and_rotation_free_are_annihilated(boolean_plus_diagonal):
+def test_divergence_free_and_curl_free_are_annihilated(boolean_plus_diagonal):
     module = boolean_plus_diagonal.minimal_generators()
     assert all(u.divergence() == 0 for u in module.divergence_free())
-    assert all(u.curl() == 0 for u in module.rotation_free())
-    # ``curl_free`` is the preferred spelling and must agree.
-    assert [u.v for u in module.curl_free()] == [u.v for u in module.rotation_free()]
+    assert all(u.curl() == 0 for u in module.curl_free())
+
+
+def test_rectangular_coefficient_matrix_and_affine_chart(boolean_plus_diagonal):
+    A = boolean_plus_diagonal
+    x, y, t = A.v
+    field = VectorField([x*t, y*t, t + x], A.S)
+    assert list(field.dehomogenize()) == [-x*x, -x*y]
+    independent = VectorFieldModule([field, A.euler()])
+    assert independent.coefficient_matrix().dimensions() == (2, 3)
+    assert independent.is_independent()
+    assert not VectorFieldModule([field, field]).is_independent()

@@ -1,86 +1,31 @@
-"""Shared setup for the Jupyter notebooks in ``notebooks/``.
-
-Every notebook used to carry its own ~40-line copy of the same three things: a
-repository-root search, a SageMath-kernel check, and a ``show`` replacement that
-renders LaTeX properly in VS Code.  They are collected here so a notebook
-prelude reduces to::
-
-    import sys
-    from pathlib import Path
-    for _p in (Path.cwd(), *Path.cwd().parents):          # bootstrap only
-        if (_p / "src" / "hyperplane_arrangements").is_dir():
-            sys.path.insert(0, str(_p / "src")); ROOT = _p; break
-
-    from hyperplane_arrangements import *
-    from hyperplane_arrangements.notebook import setup
-    show = setup()
-
-The path search has to stay inline -- it is what makes this module importable in
-the first place -- but everything after it lives here.
-
-This module deliberately does not import ``sage.all`` at load time, so that
-:func:`require_sage_kernel` can report a *useful* message rather than dying on
-the import.
-"""
+"""Kernel setup, display and repository data lookup for the example notebooks."""
 
 from __future__ import annotations
 
-import shutil
 import sys
 from pathlib import Path
 from typing import Optional
 
-_WRONG_KERNEL = (
-    "## ⚠ Wrong Kernel\n\n"
-    "{problems}\n\n"
-    "**This notebook must be run with the SageMath kernel, not a plain Python "
-    "kernel.**\n\n"
-    "In JupyterLab: *Kernel → Change Kernel → SageMath*\n\n"
-    "In VS Code: click the kernel name in the top-right corner and select "
-    "*SageMath*."
-)
-
-
 def repo_root(start: Optional[Path] = None) -> Path:
-    """Return the repository root, i.e. the nearest ancestor holding ``src/``.
-
-    Useful once the package is importable; the notebook prelude still needs its
-    own inline copy of this search to get that far.
-    """
+    """Find the checkout containing repository data, starting from a notebook's directory."""
     start = Path.cwd() if start is None else Path(start).resolve()
     for path in (start, *start.parents):
         if (path / "src" / "hyperplane_arrangements").is_dir():
             return path
     raise RuntimeError(
-        "Run this notebook from inside the repository, or install the package "
-        "with `sage -pip install -e .`"
+        "Run from the package checkout to access its example data."
     )
 
 
 def require_sage_kernel(quiet: bool = False) -> None:
-    """Raise ``SystemExit`` with a readable message unless Sage is usable.
-
-    Checks both that ``sage.all`` imports and that the ``sage`` executable is on
-    ``PATH`` -- the latter because Sage raises ``FeatureNotPresentError`` (not
-    ``ImportError``) the first time it needs Singular, which is easy to mistake
-    for a broken notebook.
-    """
-    problems = []
-    if shutil.which("sage") is None:
-        problems.append("- 'sage' command not found on PATH.")
+    """Require the Sage notebook shell so examples use the Sage preparser."""
     try:
-        import sage.all  # noqa: F401
-    except Exception as exc:                     # noqa: BLE001 - report anything
-        problems.append(f"- SageMath is not usable in this Python environment: {exc}")
-
-    if problems:
-        try:
-            from IPython.display import Markdown, display
-            display(Markdown(_WRONG_KERNEL.format(problems="\n".join(problems))))
-        except ImportError:
-            print("\n".join(problems), file=sys.stderr)
-        raise SystemExit("Switch to the SageMath kernel and re-run.")
-
+        from IPython import get_ipython
+        from sage.repl.interpreter import SageNotebookInteractiveShell
+    except ImportError as exc:
+        raise RuntimeError("Select the SageMath kernel to run this notebook.") from exc
+    if not isinstance(get_ipython(), SageNotebookInteractiveShell):
+        raise RuntimeError("Select the SageMath kernel to run this notebook.")
     if not quiet:
         print(f"OK: SageMath kernel (Python {sys.version.split()[0]})")
 

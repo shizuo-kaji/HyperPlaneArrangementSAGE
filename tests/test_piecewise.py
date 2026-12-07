@@ -110,7 +110,8 @@ def test_fit_recovers_an_element_of_the_model(L):
                 value = cell.domain.evaluate_exact(target.fields[index], point)
                 data.append((point, tuple(value)))
 
-    fitted, report = L.fit(data, 3)
+    report = L.fit(data, 3)
+    fitted = report.field
     assert report.exact
     assert report.dimension == 18
     assert report.interpolates
@@ -139,7 +140,7 @@ def test_a_single_cell_reproduces_the_convex_case():
     square = PolyhedralComplex([[(0, 0), (1, 0), (1, 1), (0, 1)]])
     assert square.local_dimensions(2) == [square.dimension(2)]
     assert square.cells[0].domain.m == 4
-    assert square.dimension(2) == square.cells[0].domain.dimension_of_model(2)
+    assert square.dimension(2) == square.cells[0].domain.dimension(2)
 
 
 def test_c1_matching_shrinks_the_space_and_matches_gradients():
@@ -256,7 +257,7 @@ def test_plus_shape_centre_cell_has_no_exterior_facet():
     centre = plus.cells[0].domain
     assert centre.m == 0
     for k in range(4):
-        assert len(centre.tangential_basis(k)) == centre.ambient_dimension(k)
+        assert len(centre.basis(k)) == centre.ambient_dimension(k)
     assert plus.local_dimensions(3)[0] == 20          # = 2 * binom(5, 2)
 
 
@@ -306,7 +307,7 @@ def test_vorticity_jumps_across_an_interface_only_when_merely_continuous(ring):
     transect = np.column_stack((np.linspace(0.02, 2.98, 400), np.full(400, 0.5)))
     steps = {}
     for order in (0, 2):
-        field, _ = ring.fit(data, 5, smoothness=order, exact_ranks=False)
+        field = ring.fit(data, 5, smoothness=order, exact_ranks=False).field
         curl = field.vorticity(transect)
         steps[order] = float(np.nanmax(np.abs(np.diff(curl))))
     # The C^0 curl leaps at x = 1 and x = 2; the C^2 curl only varies smoothly.
@@ -330,3 +331,82 @@ def test_a_convex_decomposition_recovers_the_convex_model():
     assert rectangle.dimension(3) >= whole.dimension(3)
     for field in rectangle.basis(3):
         assert field.interface_mismatch(samples_per_face=20) < 1e-9
+
+
+def test_unbounded_shared_ray_keeps_the_exterior_walls():
+    from sage.all import Polyhedron
+
+    # The origin lies on both walls of each quadrant. The positive y ray,
+    # rather than just its vertex, identifies which wall is shared.
+    quadrants = [Polyhedron(ieqs=[(0, sign, 0), (0, 0, 1)], base_ring=QQ)
+                 for sign in (1, -1)]
+    split = PolyhedralComplex([cell.interior() for cell in quadrants])
+    assert [len(c.exterior) for c in split.cells] == [1, 1]
+    assert split.local_dimensions(0) == [1, 1]
+    assert split.dimension(0) == 1
+    assert split.incident_cells((0, 1)) == (0, 1)
+    assert split.incident_cells((-QQ(1) / 10**15, 1)) == (1,)
+    assert split.incident_cells((0, -QQ(1) / 10**15)) == ()
+
+
+def test_non_face_to_face_partition_is_rejected():
+    square = [(0, 0), (2, 0), (2, 2), (0, 2)]
+    with pytest.raises(ValueError, match='face-to-face'):
+        PolyhedralComplex([square, [(2, 0), (3, 0), (3, 1), (2, 1)]])
+    with pytest.raises(ValueError, match='overlapping interiors'):
+        PolyhedralComplex([square, square])
+
+
+def test_oblique_interface_has_the_facet_power_kernel_in_three_dimensions():
+    from sage.all import Polyhedron
+
+    row = (1, 1, 2, -1)
+    split = PolyhedralComplex([Polyhedron(ieqs=[row], base_ring=QQ),
+                               Polyhedron(ieqs=[[-v for v in row]], base_ring=QQ)])
+    # Six quadratic trace monomials and three linear transverse-derivative
+    # monomials, independently in each of three components.
+    assert split.gluing_matrix(2, smoothness=1).dimensions() == (27, 60)
+    basis = split.basis(2, smoothness=1)
+    assert len(basis) == 33
+    x, y, z = split.cells[0].domain.x
+    h = 1 + x + 2*y - z
+    jumps = [u - v for f in basis for u, v in zip(f[0], f[1])]
+    assert all(jump % h**2 == 0 for jump in jumps)
+    assert any(jumps)
+    assert split.dimension(2, smoothness=30) == 30
+
+
+def test_cellwise_divergence_free_space_across_an_oblique_line():
+    from sage.all import Polyhedron
+
+    split = PolyhedralComplex([Polyhedron(ieqs=[(0, a, a)], base_ring=QQ) for a in (1, -1)])
+    global_dimension = 2*6 - 3
+    # A quadratic C^1 jump is h^2 times a constant vector. Exactly one
+    # jump direction is divergence-free, namely the tangent to h = 0.
+    model = split.basis(2, smoothness=1, constraint='divergence-free')
+    assert len(model) == global_dimension + 1
+    assert all(f.divergence() == 0 for piece in model for f in piece)
+    assert split.dimension(2, smoothness=2, constraint='divergence-free') == global_dimension
+    assert len(split.basis(2, smoothness=1)) == 14
+
+    # Independent one-sided curls from an explicitly continuous field whose
+    # left polynomial is (0,x+y) and whose right polynomial is zero.
+    from hyperplane_arrangements import PiecewiseField, VectorField
+    domain = split.cells[0].domain
+    x, y = domain.x
+    field = PiecewiseField(split, [VectorField([0, x+y], domain.S),
+                                   VectorField([0, 0], domain.S)])
+    assert field.vorticity((0, 0), cell=0)[0] == 1
+    assert field.vorticity((0, 0), cell=1)[0] == 0
+    assert np.isnan(field.vorticity((1, 1), cell=1)[0])
+
+
+def test_interface_matching_in_one_dimension():
+    from sage.all import Polyhedron
+
+    split = PolyhedralComplex([Polyhedron(ieqs=[(0, a)], base_ring=QQ) for a in (1, -1)])
+    assert split.gluing_matrix(3, smoothness=2).dimensions() == (3, 8)
+    assert split.dimension(3, smoothness=2) == 5
+    split.basis(3)
+    with pytest.raises(ValueError, match='unknown method'):
+        split.basis(3, method='invalid')

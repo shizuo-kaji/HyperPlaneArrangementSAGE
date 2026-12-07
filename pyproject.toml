@@ -36,13 +36,9 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 hyperplane_arrangements = [
-    "cpp/minimal_region/solver",
     "cpp/minimal_region/Makefile",
     "cpp/minimal_region/*.cpp",
 ]
 
 [tool.pytest.ini_options]
-# Only the formal suite under tests/ is collected; ad-hoc experiment scripts in
-# experiments/ (test_*.py / scratch_*.py) are NOT pytest tests.
 testpaths = ["tests"]
-norecursedirs = ["experiments", "old_backup", "src", ".git", ".serena"]

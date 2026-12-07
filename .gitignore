@@ -1,74 +1,38 @@
-# Python / SageMath
+# Python, Sage and Jupyter
 __pycache__/
 *.py[cod]
-*$py.class
-*.so
-.Python
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-*.egg-info/
-.installed.cfg
-*.egg
+*.sage.py
+.ipynb_checkpoints/
 .pytest_cache/
+.ruff_cache/
+.venv/
+*.egg-info/
+/build/
+/dist/
+/wheels/
+.coverage
+/htmlcov/
 
-# Jupyter Notebook
-.ipynb_checkpoints
-*/.ipynb_checkpoints/*
+# Native chamber solver built by make or an editable install
+/src/hyperplane_arrangements/cpp/minimal_region/solver
+/src/hyperplane_arrangements/cpp/minimal_region/solver.exe
+/src/hyperplane_arrangements/cpp/**/*.o
+/src/hyperplane_arrangements/cpp/**/*.dSYM/
 
-# C++ Build outputs
-src/hyperplane_arrangements/cpp/**/*.o
-src/hyperplane_arrangements/cpp/**/*.out
-src/hyperplane_arrangements/cpp/**/*.a
-src/hyperplane_arrangements/cpp/**/*.dylib
-src/hyperplane_arrangements/cpp/**/*.so
-src/hyperplane_arrangements/cpp/**/*.dSYM/
-src/hyperplane_arrangements/cpp/**/solver
-
-# User Requested Exclusions
-old_backup/
-doc/
-experiment_minimum_region/
-
-# Node modules / Web legacy
-node_modules/
-dist-ssr
-*.local
-
-# Logs
-logs/
-backend/logs/
+# Transient run logs
 *.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-lerna-debug.log*
 
-# OS generated files
+# Local work and historical archives
+/scratch/
+/old_backup/
+/doc/
+/experiment_minimum_region/
+
+# Machine and editor settings
 .DS_Store
-.DS_Store?
 ._*
-.Spotlight-V100
-.Trashes
-ehthumbs.db
 Thumbs.db
-
-# Editor directories and files
+.idea/
 .vscode/*
 !.vscode/extensions.json
-.idea/
-*.suo
-*.ntvs*
-*.njsproj
-*.sln
-*.sw?
+.claude/settings.local.json
