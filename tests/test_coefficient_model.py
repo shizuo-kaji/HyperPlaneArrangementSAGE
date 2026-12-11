@@ -42,14 +42,14 @@ def test_model_matches_exact_evaluation(square):
     points = np.random.default_rng(1).uniform(0, 1, size=(7, 2))
     assert model.dim == len(basis) == square.dimension(4)
     for j, field in enumerate(basis):
-        assert np.allclose(model.matrix(points)[:, j], square.evaluate(field, points).ravel())
+        assert np.allclose(model.velocity_matrix(points)[:, j], square.evaluate(field, points).ravel())
         curl = evaluate_terms(coefficient_table(field.curl(), 2), points)
         assert np.allclose(model.curl_matrix(points)[:, j], curl)
         divergence = evaluate_terms(coefficient_table(field.divergence(), 2), points)
         assert np.allclose(model.divergence_matrix(points)[:, j], divergence)
     coefficients = np.arange(1.0, model.dim + 1)
     assert np.allclose(model.velocity(coefficients)(points).ravel(),
-                       model.matrix(points) @ coefficients)
+                       model.velocity_matrix(points) @ coefficients)
 
 
 def test_orthonormal_model_spans_the_same_tangential_space(square):
@@ -60,7 +60,7 @@ def test_orthonormal_model_spans_the_same_tangential_space(square):
     flat = model.M.reshape(-1, model.dim)
     assert np.allclose(flat.T @ flat, np.eye(model.dim), atol=1e-12)
     points = np.random.default_rng(2).uniform(0, 1, size=(40, 2))
-    A, B = model.matrix(points), plain.matrix(points)
+    A, B = model.velocity_matrix(points), plain.velocity_matrix(points)
     assert np.allclose(A @ least_squares(A, B), B, atol=1e-9 * np.abs(B).max())
     boundary, normals = square.sample_boundary(9)
     assert np.max(np.abs(model.normal_matrix(boundary, normals))) < 1e-12
@@ -77,4 +77,4 @@ def test_spatial_and_empty_models():
     with pytest.raises(NotImplementedError):
         model.curl_matrix(points)
     empty = PolynomialModel([], 2, orthonormal=True)
-    assert empty.dim == 0 and empty.matrix(points[:, :2]).shape == (10, 0)
+    assert empty.dim == 0 and empty.velocity_matrix(points[:, :2]).shape == (10, 0)

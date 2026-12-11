@@ -40,7 +40,7 @@ def test_deletion_survey_extended_fields():
     records = deletion_survey(A, [2], extended=True)
     entry = records[0]['pairs'][0]
     i, j = entry['indices']
-    assert entry['localisation_degrees'] == A.localisation([i, j]).degrees()
+    assert entry['localization_degrees'] == A.localization([i, j]).degrees()
     assert entry['restriction_ij_degrees'] == A.deletion([i]).restriction(j - 1).degrees()
     assert entry['restriction_ji_degrees'] == A.deletion([j]).restriction(i).degrees()
 

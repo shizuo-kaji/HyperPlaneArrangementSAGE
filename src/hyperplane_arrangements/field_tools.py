@@ -109,12 +109,13 @@ def coefficient_table(polynomial, n_spatial: int) -> List[Tuple[float, Tuple[int
     The homogenising variable is dropped, which is the same as setting it to 1:
     an affine field never involves it with a positive exponent.
     """
-    terms = []
+    combined: dict[Tuple[int, ...], float] = {}
     for exps, coefficient in polynomial.monomial_coefficients().items():
         # Univariate Sage rings index monomials by degree instead of an exponent tuple.
         powers = (exps,) if not hasattr(exps, '__iter__') else exps[:n_spatial]
-        terms.append((float(coefficient), tuple(int(e) for e in powers)))
-    return terms
+        key = tuple(int(e) for e in powers)
+        combined[key] = combined.get(key, 0.0) + float(coefficient)
+    return [(coeff, key) for key, coeff in combined.items() if coeff != 0.0]
 
 
 def evaluate_terms(terms, points: np.ndarray) -> np.ndarray:
@@ -142,7 +143,7 @@ def evaluate_affine_field(vf, point: Sequence[float], variables, chart=None) -> 
     The field's first ``len(variables)`` components are polynomials in
     ``variables``; ``chart`` is the cone variable, set to ``1`` when given.
     This single-point path substitutes through Sage; use
-    ``ConvexPolyhedralDomain.evaluate`` for many points.
+    ``VectorField.evaluate`` or ``ConvexPolyhedralDomain.evaluate`` for many points.
     """
     d = len(variables)
     subs = {variables[q]: float(point[q]) for q in range(d)}
@@ -150,64 +151,6 @@ def evaluate_affine_field(vf, point: Sequence[float], variables, chart=None) -> 
         subs[chart] = 1
     return np.array([float(comp.subs(subs) if hasattr(comp, 'subs') else comp)
                      for comp in list(vf)[:d]], dtype=float)
-
-
-def evaluate_planar_field(A, vf, point: Sequence[float]) -> np.ndarray:
-    """Evaluate a 2-D affine vector field at ``point``."""
-    gens = A.S.gens()
-    return evaluate_affine_field(vf, point, gens[:2], gens[2] if len(gens) > 2 else None)
-
-
-def _planar_points(points):
-    pts = np.asarray(points, dtype=float)
-    if pts.ndim == 1 and pts.size == 0:
-        return pts.reshape(0, 2)
-    pts = np.atleast_2d(pts)
-    if pts.ndim != 2 or pts.shape[1] != 2:
-        raise ValueError("expected planar points of shape (n, 2)")
-    return pts
-
-
-def _planar_values(component, gens, points):
-    # Restrict the cone coordinate to one. Numeric coefficients often live in
-    # an RDF polynomial ring with the same variables as the arrangement's QQ ring.
-    if (len(gens) in (2, 3) and hasattr(component, 'monomial_coefficients')
-            and component.parent().variable_names() == tuple(str(g) for g in gens)):
-        return evaluate_terms(coefficient_table(component, 2), points)
-    if not hasattr(component, 'subs'):
-        return np.full(len(points), float(component))
-    # Symbolic expressions and fields with extra coordinates retain Sage's
-    # substitution semantics (only the third variable is fixed by this chart).
-    chart = {gens[2]: 1} if len(gens) > 2 else {}
-    return np.asarray([float(component.subs({**chart, gens[0]: x, gens[1]: y}))
-                       for x, y in points])
-
-
-def evaluate_planar_field_batch(A, vf, points: Sequence[Sequence[float]]) -> np.ndarray:
-    """Evaluate both velocity components on a batch with the cone chart fixed to one."""
-    pts = _planar_points(points)
-    return np.column_stack([_planar_values(vf[q], A.S.gens(), pts) for q in range(2)])
-
-
-def evaluate_planar_vorticity(A, vf, point: Sequence[float]) -> float:
-    """Evaluate scalar vorticity ``dv/dx - du/dy`` for a 2-D vector field."""
-    return float(evaluate_planar_vorticity_batch(A, vf, [point])[0])
-
-
-def evaluate_planar_vorticity_batch(A, vf, points: Sequence[Sequence[float]]) -> np.ndarray:
-    """Evaluate scalar vorticity at many points.
-
-    The curl is a property of the field, not of the sample, so it is formed once
-    and then substituted.  Differentiating inside the loop instead -- as an
-    earlier version did -- dominates the cost as soon as the notebooks evaluate
-    on a grid.
-    """
-    from sage.all import diff
-
-    pts = _planar_points(points)
-    gens = A.S.gens()
-    curl = diff(vf[1], gens[0]) - diff(vf[0], gens[1])
-    return _planar_values(curl, gens, pts)
 
 
 def grid_inside_polygon(
@@ -247,39 +190,6 @@ def field_on_grid(
     return vx, vy, speed
 
 
-def _polygon_geometry(vertices):
-    """Ordered vertices, nonzero edges and twice the oriented polygon area."""
-    verts = np.asarray(vertices, dtype=float)
-    if verts.ndim != 2 or verts.shape[1] != 2 or not np.isfinite(verts).all():
-        raise ValueError("vertices must be finite planar coordinates")
-    # Accept explicitly closed polygons and repeated successive vertices.
-    if len(verts):
-        verts = verts[np.any(verts != np.roll(verts, -1, axis=0), axis=1)]
-    if len(verts) < 3:
-        raise ValueError("need at least three vertices for a polygon")
-    edges = np.roll(verts, -1, axis=0) - verts
-    local = verts - verts[0]
-    area2 = np.sum(local[:, 0] * edges[:, 1] - local[:, 1] * edges[:, 0])
-    if area2 == 0:
-        raise ValueError("polygon vertices must be non-collinear and enclose area")
-    return verts, edges, area2
-
-
-def boundary_samples(vertices: Sequence[Sequence[float]], samples_per_edge: int = 120):
-    """Sample points, outward unit normals, and arclength in input traversal order."""
-    verts, edges, area2 = _polygon_geometry(vertices)
-    count = index(samples_per_edge)
-    if count < 0:
-        raise ValueError("samples_per_edge must be nonnegative")
-    lengths = np.linalg.norm(edges, axis=1)
-    normals = np.sign(area2) * np.column_stack((edges[:, 1], -edges[:, 0])) / lengths[:, None]
-    t = np.linspace(0, 1, count, endpoint=False)
-    points = verts[:, None, :] + t[None, :, None] * edges[:, None, :]
-    cumulative = np.r_[0., np.cumsum(lengths)]
-    arclength = (cumulative[:-1, None] + lengths[:, None] * t) / cumulative[-1]
-    return points.reshape(-1, 2), np.repeat(normals, count, axis=0), arclength.ravel()
-
-
 def monomial_exponents(degree: int, dimension: int = 2):
     """Exponent tuples of the monomials of total degree at most ``degree``.
 
@@ -308,40 +218,6 @@ def monomial_exponents(degree: int, dimension: int = 2):
     return out
 
 
-def monomial_matrix(points: Sequence[Sequence[float]], degree: int) -> np.ndarray:
-    """Evaluate all bivariate monomials up to ``degree`` on ``points``."""
-    pts = np.asarray(points, dtype=float)
-    return np.column_stack([(pts[:, 0] ** a) * (pts[:, 1] ** b) for a, b in monomial_exponents(degree, 2)])
-
-
-def velocity_design_matrix(points: Sequence[Sequence[float]], degree: int) -> np.ndarray:
-    """Return the least-squares design matrix for unconstrained planar velocity fitting."""
-    mon = monomial_matrix(points, degree)
-    num_points, num_terms = mon.shape
-    design = np.zeros((2 * num_points, 2 * num_terms), dtype=float)
-    design[0::2, :num_terms] = mon
-    design[1::2, num_terms:] = mon
-    return design
-
-
-def fit_unconstrained_polynomial(points, vectors, degree: int) -> np.ndarray:
-    """Fit an unconstrained bivariate polynomial vector field by least squares."""
-    mon = monomial_matrix(points, degree)
-    rhs = np.asarray(vectors, dtype=float).reshape(-1, 2)
-    # The old block-diagonal design had twice as many rows and columns.
-    cutoff = 2 * max(mon.shape) * np.finfo(float).eps
-    coeffs = np.linalg.lstsq(mon, rhs, rcond=cutoff)[0]
-    return coeffs.T.ravel()
-
-
-def evaluate_polynomial_field(coeffs, points, degree: int) -> np.ndarray:
-    """Evaluate coefficients from ``fit_unconstrained_polynomial`` at points."""
-    mon = monomial_matrix(points, degree)
-    num_terms = mon.shape[1]
-    coeffs = np.asarray(coeffs, dtype=float)
-    return np.column_stack((mon @ coeffs[:num_terms], mon @ coeffs[num_terms:]))
-
-
 def vorticity_on_grid(evaluator: Callable[[np.ndarray], np.ndarray], xs, ys, mask) -> np.ndarray:
     """Evaluate a scalar vorticity callback on a masked grid."""
     xx, yy = np.meshgrid(xs, ys)
@@ -361,6 +237,7 @@ def rk4_trajectories(velocity, seeds, t_end: float, step: float, stop=None) -> n
     stays where it is from then on, which keeps particles that have left a
     domain from being carried through a field that is meaningless outside.
     """
+    t_end, step = float(t_end), float(step)
     points = np.array(seeds, dtype=float)
     moving = np.ones(len(points), dtype=bool)
     track = [points.copy()]

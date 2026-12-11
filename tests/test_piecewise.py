@@ -54,6 +54,8 @@ def test_local_dimensions_and_gluing_rank(L):
     assert gluing.rank() == 12
     assert L.dimension(3) == 18
     assert len(L.basis(3)) == 18
+    assert L.cross_check(degree=3)
+    assert L.cross_check(degree=3, smoothness=1)
 
 
 def test_local_spaces_have_the_shape_the_paper_states(L):
@@ -117,9 +119,19 @@ def test_fit_recovers_an_element_of_the_model(L):
     assert report.interpolates
     assert report.residual < 1e-18
     points = [p for p, _ in data]
-    assert np.allclose(fitted.evaluate(points), target.evaluate(points), atol=1e-8)
+    assert np.allclose(L.evaluate(fitted, points), L.evaluate(target, points), atol=1e-8)
+    assert np.allclose(L.vorticity(fitted, points), L.vorticity(target, points), atol=1e-8)
+    assert np.allclose(L.divergence(fitted, points), L.divergence(target, points), atol=1e-8)
+    pts_b, normals_b = L.sample_boundary(samples_per_facet=25, seed=7)
+    assert pts_b.shape == normals_b.shape and len(pts_b) > 0
     assert fitted.interface_mismatch(samples_per_face=25) < 1e-8
     assert float(np.max(fitted.boundary_leakage(samples_per_facet=25))) < 1e-8
+    assert L.is_compatible(data)
+    assert L.fit_table(data, [(3, 4)])[0].dimension == 18
+    assert L.fit(data, 3, basis=L.basis(3, constraint='divergence-free')).dimension == L.dimension(3, constraint='divergence-free')
+    with pytest.raises(ValueError, match='either a basis or'):
+        L.fit(data, 3, basis=L.basis(3), constraint='divergence-free')
+    assert L.project_to_tangent_space((0, QQ(1)/2), (3.0, 4.0)) == pytest.approx([0.0, 4.0])
 
 
 def test_fit_rejects_an_observation_outside_the_domain(L):

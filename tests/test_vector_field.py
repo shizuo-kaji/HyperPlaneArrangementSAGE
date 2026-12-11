@@ -4,6 +4,7 @@ Each test pins a bug that was previously live in the module.
 """
 import copy
 
+import numpy as np
 import pytest
 from sage.all import QQ, matrix
 
@@ -100,3 +101,21 @@ def test_rectangular_coefficient_matrix_and_affine_chart(boolean_plus_diagonal):
     assert independent.coefficient_matrix().dimensions() == (2, 3)
     assert independent.is_independent()
     assert not VectorFieldModule([field, field]).is_independent()
+
+
+def test_vector_field_evaluate_and_vorticity_specialize_cone_variable():
+    from sage.all import PolynomialRing
+
+    S = PolynomialRing(QQ, names=('x', 'y', 't'))
+    x, y, t = S.gens()
+    vf = VectorField([x*y*t**2 + 2*x, x**2*t + y*t], S)
+    points = np.array([[0.3, -0.5], [1.5, 0.7], [-1.0, 2.0]])
+    expected_vel = np.column_stack((points[:, 0] * points[:, 1] + 2 * points[:, 0],
+                                    points[:, 0]**2 + points[:, 1]))
+    assert np.allclose(vf.evaluate(points), expected_vel)
+    assert np.allclose(vf.evaluate((0.3, -0.5)), expected_vel[:1])
+    assert np.allclose(vf.vorticity(points), points[:, 0])
+    assert vf.evaluate([]).shape == (0, 2)
+    assert vf.vorticity([]).shape == (0,)
+    with pytest.raises(NotImplementedError):
+        VectorField([x, y, t], S).vorticity(points)

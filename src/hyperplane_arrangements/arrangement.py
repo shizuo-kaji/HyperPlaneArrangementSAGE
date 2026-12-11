@@ -26,7 +26,7 @@ from .utils import (
     minbase,
     is_distinct_planes,
     remove_duplicate_planes,
-    sk_expo,
+    homogeneous_exponents,
     coef_map,
 )
 from .vector_field import VectorField, VectorFieldModule
@@ -144,17 +144,6 @@ class HyperplaneArrangement(SageObject):
         chi = self.characteristic_polynomial()
         return PolynomialRing(QQ, 'x')([(-1)**k * chi[self.n - k] for k in range(self.n + 1)])
 
-    def n_bounded_regions(self):
-        """Count relatively bounded chambers of a central arrangement.
-
-        Modulo the common lineality space, chambers of a nonempty central
-        arrangement are positive-dimensional cones. For the empty arrangement
-        the quotient consists of one point.
-        """
-        if self.K.characteristic() != 0:
-            raise TypeError('base field must have characteristic zero')
-        return int(self.num_planes == 0)
-
     @cached_method
     def euler(self):
         r"""
@@ -167,7 +156,7 @@ class HyperplaneArrangement(SageObject):
         return VectorField(vector(self.v), self.S)
 
     @cached_method
-    def jacob_I(self):
+    def jacobian_ideal(self):
         r"""
         Return the Jacobian ideal of the defining polynomial.
 
@@ -178,41 +167,60 @@ class HyperplaneArrangement(SageObject):
         return self.S.ideal([self.Q.derivative(x) for x in self.v])
 
     @cached_method
-    def syz(self):
+    def _jacobian_syzygies(self):
         r"""
         Return the syzygy module of the Jacobian ideal.
         """
         M = self.S ** self.n
         if not self.num_planes:
             return M.submodule(M.gens())
-        return M.submodule(self.jacob_I().syzygy_module())
+        return M.submodule(self.jacobian_ideal().syzygy_module())
+
+    def minimal_generators(self, *, weighted: bool = False, method: str = 'jacobian',
+                           max_degree: Optional[int] = None) -> VectorFieldModule:
+        r"""Return minimal generators of ``D(A)`` (or ``D(A, m)`` when ``weighted=True``).
+
+        For ordinary arrangements, ``method`` selects ``'jacobian'`` (default;
+        Euler field first), ``'syzygy'`` (direct facet-kernel syzygies, degree-sorted),
+        or ``'linear'`` (incremental linear algebra through ``max_degree``).
+        """
+        if method not in ('jacobian', 'syzygy', 'linear'):
+            raise ValueError(f"unknown method {method!r}; use 'jacobian', 'syzygy', or 'linear'")
+        if max_degree is not None:
+            if method != 'linear':
+                raise ValueError("max_degree is only supported for method='linear'")
+            max_degree = index(max_degree)
+            if max_degree < 0:
+                raise ValueError('max_degree must be nonnegative')
+        weights = tuple(self.multiplicity) if (weighted and self.multiplicity is not None) else None
+        if weights is not None and method == 'linear':
+            raise ValueError("method='linear' does not support weighted arrangements")
+        return self._cached_minimal_generators(weights, method, max_degree)
 
     @cached_method
-    def minimal_generators(self):
-        # compute minimal generators of D(A) by D(A) \cong <Euler> \oplus Syz(J_Q)
-        r"""
-        Return the minimal generators of the logarithmic derivation module D(A).
-
-        OUTPUT:
-
-        - A :class:`VectorFieldModule` containing the minimal generators.
-
-        EXAMPLES::
-
-        sage: from hyperplane_arrangements.arrangement import HyperplaneArrangement
-        sage: A = HyperplaneArrangement(matrix(QQ, [[1, 0, 0], [0, 1, 0], [0, 0, 1]]))
-        sage: len(A.minimal_generators())
-        3
-        """
-        if not self.num_planes:
+    def _cached_minimal_generators(self, weights, method, max_degree):
+        if weights is not None:
+            if not any(weights):
+                return VectorFieldModule(matrix.identity(self.S, self.n).rows())
+            constraints = [(i, alpha**m) for i, (alpha, m) in
+                           enumerate(zip(self.linear_forms(), weights)) if m]
+            return VectorFieldModule(self._facet_kernel(constraints))
+        if method == 'jacobian':
+            if not self.num_planes:
+                return VectorFieldModule(matrix.identity(self.S, self.n).rows())
+            if self.K.characteristic() and self.num_planes % self.K.characteristic() == 0:
+                # Euler(Q) = m Q vanishes in this field. Split along a defining
+                # hyperplane and compute its horizontal complement directly.
+                return self._facet_generators()
+            gens = [self.euler()] + [self.euler_complement(u)
+                                     for u in minbase(self.jacobian_ideal().syzygy_module()) if u]
+            return VectorFieldModule(gens)
+        if method == 'syzygy':
+            if self.num_planes:
+                generators = self._facet_generators()
+                return VectorFieldModule(sorted(generators, key=lambda g: g.degree()))
             return VectorFieldModule(matrix.identity(self.S, self.n).rows())
-        if self.K.characteristic() and self.num_planes % self.K.characteristic() == 0:
-            # Euler(Q) = m Q vanishes in this field. Split along a defining
-            # hyperplane and compute its horizontal complement directly.
-            return self._facet_generators()
-        gens = [self.euler()] + [self.euler_complement(u)
-                                 for u in minbase(self.jacob_I().syzygy_module()) if u]
-        return VectorFieldModule(gens)
+        return self._minimal_generators_linear(max_degree)
 
     def _facet_generators(self):
         """Euler and generators horizontal along the first wall, in any characteristic."""
@@ -256,50 +264,27 @@ class HyperplaneArrangement(SageObject):
         return gens[1:] if self.num_planes else gens
 
     @cached_method
-    def vf_dimension(self, k):
-        r"""
-        Compute the vector field dimension at a given degree.
-
-        INPUT:
-
-        - ``k`` -- Integer degree.
-
-        OUTPUT:
-
-        - The dimension of the vector field module at degree ``k``.
-        """
+    def tangential_dimension(self, degree: int):
+        r"""Compute the dimension of ``M(Q)_degree`` (tangential derivations at ``degree``)."""
+        degree = index(degree)
         if not self.num_planes:
-            return 0 if self.n == 0 or k < 0 else self.n * binomial(k + self.n - 1, self.n - 1)
+            return 0 if self.n == 0 or degree < 0 else self.n * binomial(degree + self.n - 1, self.n - 1)
         if self.K.characteristic() and self.num_planes % self.K.characteristic() == 0:
-            return len(self.tangential_generators().graded_component(k))
-        fr = self.syz().graded_free_resolution()
+            return len(self.tangential_generators().graded_component(degree))
+        fr = self._jacobian_syzygies().graded_free_resolution()
         d = self.n - 1
         dim = 0
         for i in range(1, fr._length + 1):
             term_sum = 0
             for deg, mult in fr.betti(i).items():
-                if k - deg >= 0:
-                    term_sum += mult * binomial(k - deg + d, d)
+                if degree - deg >= 0:
+                    term_sum += mult * binomial(degree - deg + d, d)
             dim -= ((-1)**i) * term_sum
         return ZZ(dim)
 
-    @cached_method
-    def degrees(self):
-        r"""
-        Return the degrees (exponents) of the minimal generators.
-
-        OUTPUT:
-
-        - The sorted list of generator degrees.
-
-        EXAMPLES::
-
-        sage: from hyperplane_arrangements.arrangement import HyperplaneArrangement
-        sage: A = HyperplaneArrangement(matrix(QQ, [[1, 0, 0], [0, 1, 0], [0, 0, 1]]))
-        sage: A.degrees()
-        [1, 1, 1]
-        """
-        return self.minimal_generators().degrees()
+    def degrees(self, *, weighted: bool = False):
+        r"""Return the sorted degrees (exponents) of minimal generators."""
+        return self.minimal_generators(weighted=weighted).degrees()
 
     @property
     def is_free(self):
@@ -325,39 +310,16 @@ class HyperplaneArrangement(SageObject):
         """
         return [sum(self.mat[i, j]*self.v[j] for j in range(self.n)) for i in range(self.mat.nrows())]
 
-    def is_in_DA(self, gv):
-        r"""
-        Check if a given vector field is in D(A).
-
-        INPUT:
-
-        - ``gv`` -- The vector field to check.
-
-        OUTPUT:
-
-        - ``True`` if it belongs to D(A), ``False`` otherwise.
-        """
-        if len(gv) != self.n:
+    def is_logarithmic(self, field, *, weighted: bool = False) -> bool:
+        r"""Check whether ``field`` lies in ``D(A)`` (or ``D(A, m)`` when ``weighted=True``)."""
+        if len(field) != self.n:
             raise ValueError(f'expected {self.n} vector components')
-        components = vector(self.S, list(gv))
-        return all(form.divides(value) for form, value in
-                   zip(self.linear_forms(), self.mat * components))
-
-    def compute_multi_minimal_generators(self):
-        r"""
-        Compute minimal generators for a multi-arrangement.
-
-        OUTPUT:
-
-        - A :class:`VectorFieldModule` containing the minimal generators.
-        """
-        if self.multiplicity is None:
-            return self.minimal_generators()
-        if not any(self.multiplicity):
-            return VectorFieldModule(matrix.identity(self.S, self.n).rows())
-        constraints = [(i, alpha**m) for i, (alpha, m) in
-                       enumerate(zip(self.linear_forms(), self.multiplicity)) if m]
-        return VectorFieldModule(self._facet_kernel(constraints))
+        components = vector(self.S, list(field))
+        values = self.mat * components
+        if weighted and self.multiplicity is not None:
+            return all((form**m).divides(value)
+                       for form, m, value in zip(self.linear_forms(), self.multiplicity, values) if m)
+        return all(form.divides(value) for form, value in zip(self.linear_forms(), values))
 
     @cached_method
     def free_resolution(self):
@@ -374,20 +336,22 @@ class HyperplaneArrangement(SageObject):
         return M.submodule([g.v for g in self.minimal_generators()]).graded_free_resolution()
 
     def euler_complement(self, g, alpha=None):
-        r"""
-        Return the complement of the Euler vector field.
-        """
+        r"""Return the complement of the Euler vector field along ``alpha``."""
         if alpha is None:
             ag = self.v[-1]
-        elif isinstance(alpha, Vector):  # alpha as a covector
-            ag = self.euler().v.dot_product(alpha)
-        elif isinstance(alpha, (int, Integer)):
-            ag = self.v[int(alpha)]
+        elif isinstance(alpha, (int, Integer)) and not isinstance(alpha, bool):
+            ag = self.v[index(alpha)]
+        elif isinstance(alpha, (Vector, list, tuple)):
+            vec = vector(self.K, alpha)
+            if len(vec) != self.n or not vec:
+                raise ValueError('alpha must be a nonzero vector of ambient dimension')
+            ag = self.euler().v.dot_product(vec)
+        elif hasattr(alpha, 'parent') and alpha.parent() is self.S:
+            if not alpha or not alpha.is_homogeneous() or alpha.degree() != 1:
+                raise ValueError('alpha must be a nonzero homogeneous linear form')
+            ag = alpha
         else:
-            try:
-                ag = self.v[int(alpha)]
-            except Exception:
-                ag = self.v[-1]
+            raise TypeError('alpha must be None, an axis index, a normal vector, or a linear form')
         return VectorField(g - ag(*tuple(g)) // ag * self.euler().v, self.S)
 
     def restriction(self, ind_or_H):
@@ -435,7 +399,7 @@ class HyperplaneArrangement(SageObject):
         cone = self.cone(normals, solution.offsets_by_dir, base_field=self.K)
         return RestrictionSearchResult(solution, cone, self.n_regions() == 2 * solution.regions)
 
-    def localisation(self, L):
+    def localization(self, L):
         """Subarrangement on the hyperplanes containing the intersection of L."""
         _, carriers = self.flat_closure(L)
         return self.subarrangement(carriers)
@@ -652,7 +616,7 @@ class HyperplaneArrangement(SageObject):
         i, relation = result
         return (relation[i], i), [(-c, j) for j, c in enumerate(relation) if j != i and c]
 
-    def search_free_addition(self, a_range=range(-10, 10), b_range=range(-10, 10), verbose=True):
+    def search_free_addition(self, a_range=range(-10, 10), b_range=range(-10, 10), *, verbose: bool = False):
         r"""
         Search for a hyperplane whose addition makes the arrangement free.
 
@@ -723,8 +687,8 @@ class HyperplaneArrangement(SageObject):
             multiplicity = (self.multiplicity or [1] * self.num_planes) + (other.multiplicity or [1] * other.num_planes)
         return HyperplaneArrangement(matrix(self.K, len(rows), a + b, rows), multiplicity=multiplicity)
 
-    def localisation_at_prime(self, prime):
-        r"""Return the localisation ``A_p = {H : alpha_H \in p}``.
+    def localization_at_prime(self, prime):
+        r"""Return the localization ``A_p = {H : alpha_H \in p}``.
 
         This is the subarrangement that controls ``D(A)_p``: for
         ``H \notin A_p`` the form ``alpha_H`` is a unit in ``S_p``, so
@@ -743,10 +707,10 @@ class HyperplaneArrangement(SageObject):
     def local_projective_dimension(self, prime) -> int:
         r"""Return ``pd_{S_p} D(A)_p`` for a prime ``p`` of ``S``.
 
-        Computed as ``pd_S D(A_p)`` via :meth:`localisation_at_prime`; see the
+        Computed as ``pd_S D(A_p)`` via :meth:`localization_at_prime`; see the
         note there for why the two agree.
         """
-        return self.localisation_at_prime(prime).projective_dimension()
+        return self.localization_at_prime(prime).projective_dimension()
 
     # ------------------------------------------------------------------
     # Euler restriction
@@ -821,12 +785,16 @@ class HyperplaneArrangement(SageObject):
             return 'SPOG'
         return f'pd={self.projective_dimension()}'
 
-    def compute_basis(self, k0):
-        r"""
-        Compute the basis of the vector field module.
-        """
+    def graded_basis(self, degree: int) -> VectorFieldModule:
+        """Return a vector-space basis of the degree-``degree`` piece of ``D(A)``."""
+        degree = index(degree)
+        if degree < 0:
+            return VectorFieldModule([])
+        if degree == 0:
+            constants = [vector(self.S, list(v)) for v in self.mat.right_kernel().basis()]
+            return VectorFieldModule(constants)
         mat = self.mat
-        k = k0 - 1
+        k = degree - 1
         p = mat.nrows()
         n = mat.ncols()
         K = mat.base_ring()
@@ -859,31 +827,21 @@ class HyperplaneArrangement(SageObject):
                 basis.append(vector(S, components))
         return VectorFieldModule(basis)
 
-    def compute_basis_linear(self, max_k=None, verbose=True):
-        """Minimal homogeneous generators through degree ``max_k`` by linear algebra.
+    def _minimal_generators_linear(self, max_degree=None):
+        """Minimal homogeneous generators through ``max_degree`` by linear algebra."""
+        if max_degree is None:
+            max_degree = self.num_planes - self.mat.rank() + 1
 
-        The constant derivations span the common kernel of the normals. In
-        degree k the new generators form a complement to the coordinate
-        multiples of the entire degree-(k-1) piece.
-        """
-        if max_k is None:
-            max_k = self.num_planes - self.mat.rank() + 1
-        elif index(max_k) < 0:
-            raise ValueError("max_k must be nonnegative")
-
-        constants = [vector(self.S, list(v)) for v in self.mat.right_kernel().basis()]
-        previous = VectorFieldModule(constants)
+        previous = self.graded_basis(0)
         generators = list(previous)
-        if verbose:
-            print(f'deg 0, num gens {len(constants)}')
         if not self.num_planes:
             return previous
 
-        for k in range(1, max_k + 1):
-            current = self.compute_basis(k)
+        for k in range(1, max_degree + 1):
+            current = self.graded_basis(k)
             if len(previous):
                 multiples = previous.image_lambda(self.n)
-                monomials = {e: i for i, e in enumerate(sk_expo(k, self.n))}
+                monomials = {e: i for i, e in enumerate(homogeneous_exponents(k, self.n))}
                 fields = current.flatten_coefficients(monomials)
                 pivots = multiples.augment(fields).pivots()
                 new = [current[i - multiples.ncols()] for i in pivots if i >= multiples.ncols()]
@@ -891,18 +849,4 @@ class HyperplaneArrangement(SageObject):
                 new = list(current)
             generators.extend(new)
             previous = current
-            if verbose:
-                print(f'deg {k}, dim {len(current)}, num new gen {len(new)}')
         return VectorFieldModule(generators)
-
-    def compute_basis_syzygy(self, verbose=True):
-        """Minimal homogeneous generators from syzygies of the facet equations."""
-        if self.num_planes:
-            # Split off Euler and solve the remaining tangency relations.
-            generators = self._facet_generators()
-            generators = VectorFieldModule(sorted(generators, key=lambda g: g.degree()))
-        else:
-            generators = VectorFieldModule(matrix.identity(self.S, self.n).rows())
-        if verbose:
-            print('Degree sequence:', generators.degrees())
-        return generators

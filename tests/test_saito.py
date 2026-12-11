@@ -115,11 +115,11 @@ def test_syzygy_matrix_annihilates_the_generator_matrix():
     assert (N * M).is_zero()
 
 
-def test_normalised_hilbert_burch_holds_in_projective_dimension_one():
+def test_normalized_hilbert_burch_holds_in_projective_dimension_one():
     from hyperplane_arrangements import library
     A = library.spog_rank3()
     assert A.projective_dimension() == 1
-    report = A.saito().check_normalised_hilbert_burch()
+    report = A.saito().check_normalized_hilbert_burch()
     assert report['syzygy_is_free']
     assert report['minors_match']       # det M_K = c Q eps(K) n_{[p]\K}
     assert report['ideals_match']       # I_A(G) = I_s(N)

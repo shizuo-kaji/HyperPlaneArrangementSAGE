@@ -23,8 +23,9 @@ assert A.intersection_lattice().top() == (0, 1, 2)
 | `A.characteristic_polynomial()`, `A.n_regions()` | Characteristic polynomial in ambient dimension and real chamber count by Zaslavsky's formula. |
 | `A.constructive_closure(indices, k=2)`, `A.minimal_constructive_subset(k=2)` | Original row indices of the closure or of a smallest generating set. Here `k=2` selects rank-two flats. |
 | `A.s_invariant(k=2)`, `A.subarrangement(indices)` | Size of a smallest generating set, or the arrangement on the selected rows with their original coordinates and multiplicities. |
-| `A.minimal_generators()`, `A.compute_multi_minimal_generators()` | Generators of the ordinary or weighted logarithmic derivation module. |
-| `A.restriction(i)`, `A.deletion(i)`, `A.localisation(indices)` | Restricted, deleted or localized arrangement. |
+| `A.minimal_generators(weighted=False, method='jacobian')`, `A.degrees(weighted=False)` | Generators and sorted degrees of the ordinary (`weighted=False`) or weighted (`weighted=True`) logarithmic derivation module. |
+| `A.graded_basis(degree)`, `A.is_logarithmic(field, weighted=False)` | Homogeneous degree-`degree` basis of `D(A)`, or logarithmic membership test. |
+| `A.restriction(i)`, `A.deletion(i)`, `A.localization(indices)` | Restricted, deleted or localized arrangement. |
 | `A.to_sage()` | Native Sage arrangement, including `regions()`, `matroid()` and `is_essential()`. |
 
 Presets such as `library.type_B(4)`, `library.shi(3)` and `library.ziegler_pair()` live in `hyperplane_arrangements.library`. For deletion surveys, import `deletion_survey` and `format_deletion_survey` from `hyperplane_arrangements.deletions`. For a planar drawing, use `plot_arrangement(A, ...)` in `hyperplane_arrangements.arrangement_plotting`.
@@ -74,18 +75,18 @@ For $r+s$ candidates with $s\ge2$, a proper ideal of height at least three can o
 Supply one row `a` per direction and its offsets `c` in the equation `a·x=c`. The counter accepts rational inputs and counts each geometric hyperplane once. `chamber_count` selects the planar intersection algorithm or the higher-dimensional Möbius algorithm from the input dimension.
 
 ```python
-from hyperplane_arrangements.chambers import build_flats, chamber_count, mobius_region_count
+from hyperplane_arrangements.chambers import build_flats, chamber_count, mobius_chamber_count
 from hyperplane_arrangements.minimal_region_nd import search_offset_pool
 
 normals = [(1, 0), (0, 1), (1, -2)]
 offsets = [(2,), (0, 1), (0, 2)]
 assert chamber_count(normals, offsets) == 12
-assert mobius_region_count(build_flats(normals, offsets), ell=2) == 12
+assert mobius_chamber_count(build_flats(normals, offsets), ell=2) == 12
 best, = search_offset_pool(normals, [1, 2, 2], pool=[0, 1, 2])
 assert best.regions == chamber_count(best.normals, best.offsets_by_dir) == 12
 ```
 
-- `minimal_region.GreedyCutAllSolver` and `CppGreedyCutAllSolver` explore legal placements of planar lines. `solve_all()` returns the best configuration found for each reached multiplicity tuple. Read the direction order from `solution.normals`. Both solvers use the `chamber_io` JSON format. Each entry stores the representative configuration in `offsets_by_dir` and any additional tied configurations in `alternatives`.
+- `minimal_region.GreedyCutAllSolver` and `solve_minimal` explore legal placements of planar lines. Pass `backend="auto"` (default), `"python"`, or `"cpp"`: `auto` uses the interned-bitmask Python engine on small/quasi-saturated problems and the multithreaded C++ binary (via `ensure_cpp_solver()`) on large searches, falling back cleanly to Python when no native compiler is available. `solve_all()` returns the best configuration found for each reached multiplicity tuple; `solve_minimal(normals, max_counts, backend="auto")` returns the witness for the full count vector. Read the direction order from `solution.normals`. Each entry stores the representative configuration in `offsets_by_dir` and any additional tied configurations (`return_all_minimal=True`) in `alternatives`. `minimal_region.constructive_closure` closes a planar subset under multiple crossings.
 - `minimal_region_nd.search_offset_pool` checks all multiplicity-compatible assignments over the specified finite pool. Set `all_minimizers=True` for every minimizing witness. Restricting a direction to include zero (`pin_origin=True`) can change the optimum. In the example above the restricted minimum is 13.
 - `minimal_region_nd.solve_minimal_nd` searches legal placements using affine flats. The directions must span the ambient space. In dimensions three and higher its realized configuration supplies an upper bound on the unrestricted minimum.
 - `HyperplaneArrangement.cone(normals, offsets)` gives the central cone. The last variable is `t` and row zero is `t=0`, followed by the distinct rows `(a,-c)`. The cone has twice as many real chambers. `A.search_restriction(hyperplane=0)` returns the realized `solution`, its `cone`, and `matches_input` comparing the chamber counts.
@@ -104,15 +105,15 @@ assert P.dimension(3) == 8 and P.cross_check(3)
 
 X = l_shape()
 data = [((1, F(1, 2)), (1, 0)), ((F(1, 2), 1), (0, -1))]
-report = X.fit(data, k=3, method='syzygy')
+report = X.fit(data, degree=3, method='syzygy')
 assert report.dimension == 18 and report.interpolates
 velocities = report.field.evaluate([p for p, u in data])
 ```
 
 | Operation | Result |
 | --- | --- |
-| `basis(k, method='restriction', constraint=None)` | Trial fields of degree at most `k`. Use `method='syzygy'` for the independent graded construction. Constraints include `'divergence-free'`, `'curl-free'` (planar), `'harmonic'`, and a linear differential operator. |
-| `fit(data, k, vorticity=...)` | `FitReport` with `field`, `residual`, `dimension`, `rank`, `augmented_rank` and `exact`. Vorticity observations use the planar curl. |
+| `basis(degree, method='restriction', constraint=None)` | Trial fields of degree at most `degree`. Use `method='syzygy'` for the independent graded construction. Constraints include `'divergence-free'`, `'curl-free'` (planar), `'harmonic'`, and a linear differential operator. |
+| `fit(data, degree, vorticity=...)` | `FitReport` with `field`, `residual`, `dimension`, `rank`, `augmented_rank` and `exact`. Vorticity observations use the planar curl. |
 | `fit_to_tolerance(data, tolerance)` | FitReport at the first degree meeting the velocity SSE tolerance. Read the degree from `report.degree`. |
 | `select_degree(data, degrees)` | Degree and block leave-one-observation-out scores for velocity data. |
 | `tangent_space(point)`, `residual_floor(data)` | Admissible velocities at a point and least possible velocity SSE across degrees, including repeated observations. |
@@ -121,13 +122,13 @@ velocities = report.field.evaluate([p for p, u in data])
 
 `InterpolationData.from_pairs(data)` preserves repeated sites. With `report.exact`, the ranks certify interpolability when `rank == augmented_rank` and uniqueness when `rank == dimension`. Floating-point inputs yield numerical ranks. The `fit` method computes least-squares coefficients numerically in both cases. Use `lagrange_interpolant` for an exact constructive field from compatible rational data. `hyperplane_arrangements.fit.evaluation_matrix(geometry, data, basis)` exposes the design, observation vector and exactness flag.
 
-`VectorField.v` is the Sage vector of components. `u.dehomogenize()` projects a homogeneous field to `t=1`. `VectorFieldModule.coefficient_matrix()` has one row per field. `degrees()` sorts the degrees, while iterating over generators preserves their order. The module provides `graded_component`, `affine_basis`, `divergence_free`, `curl_free` and `harmonic`.
+`VectorField.v` is the Sage vector of components, and `u.evaluate(points)` / `u.vorticity(points)` evaluate it numerically in NumPy. `u.dehomogenize()` projects a homogeneous field to `t=1`. `VectorFieldModule.coefficient_matrix()` has one row per field. `degrees()` sorts the degrees, while iterating over generators preserves their order. The module provides `graded_component`, `affine_basis`, `divergence_free`, `curl_free` and `harmonic`.
 
-For a convex domain, `P.boundary_matrix(k)`, `P.stream_function_basis(k)`, `P.is_tangential(field)` and `P.tangency_defect(field)` expose the boundary conditions. For a complex, `X.gluing_matrix(k)` assembles the trace conditions. The piecewise field provides `interface_mismatch`, `boundary_leakage` and `smoothness_profile`. Named decompositions include `l_shape`, `plus_shape`, `square_annulus` and `irregular_annulus`.
+For a convex domain, `P.boundary_matrix(degree)`, `P.stream_function_basis(degree)`, `P.is_tangential(field)`, `P.tangency_defect(field)`, `P.sample_boundary()` and `P.boundary_leakage(field)` expose the boundary conditions. For a complex, `X.gluing_matrix(degree)` assembles the trace conditions, and `evaluate`, `vorticity`, `divergence`, `sample_boundary` and `boundary_leakage` match `ConvexPolyhedralDomain`. The piecewise field provides `interface_mismatch`, `boundary_leakage` and `smoothness_profile`. Named decompositions include `l_shape`, `plus_shape`, `square_annulus` and `irregular_annulus`.
 
-For repeated numerical fits, `PolynomialModel(fields, d, orthonormal=True)` stores an exact single-cell basis as a monomial coefficient tensor in an orthonormal basis of the same coefficient space. Its `matrix`, `normal_matrix`, `divergence_matrix` and `curl_matrix` act on arrays of points, and `velocity(coefficients)` returns the fitted field as a function. On a bounded planar complex, `legendre_fit.exact_legendre_basis(X, k, smoothness=r, divergence_free=False)` returns the exact space as an orthonormal coefficient matrix for `LocalLegendreField`, whose `velocity_matrix`, `vorticity_matrix`, `normal_matrix` and `constraint_matrix` give the observation and constraint rows. `coefficient_model.least_squares` solves for many right-hand sides with unit-norm columns, `block_loo_scores(design, targets, d)` scores them with one factorization, and `field_tools.rk4_trajectories` integrates particle paths.
+For repeated numerical fits, `PolynomialModel(fields, d, orthonormal=True)` stores an exact single-cell basis as a monomial coefficient tensor in an orthonormal basis of the same coefficient space. Its `velocity_matrix`, `normal_matrix`, `divergence_matrix` and `curl_matrix` act on arrays of points, and `velocity(coefficients)` returns the fitted field as a function. On a bounded planar complex, `legendre_fit.exact_legendre_basis(X, degree, smoothness=r, constraint=None)` returns the exact space as an orthonormal coefficient matrix for `LocalLegendreField`, whose `velocity_matrix`, `curl_matrix`, `divergence_matrix`, `normal_matrix` and `constraint_matrix` give the observation and constraint rows. `coefficient_model.least_squares` solves for many right-hand sides with unit-norm columns, `block_loo_scores(design, targets, d)` scores them with one factorization, and `field_tools.rk4_trajectories` integrates particle paths.
 
-`hyperplane_arrangements.baselines` contains the comparison fits, independent of Sage. `DivergenceFreeGaussian(sites, shape)` is the matrix-valued Gaussian kernel with `fit(targets, ridge)` and `fit_boundary_penalized(targets, ridge, weight, normal_rows)`. `P3StreamSpace(nodes, triangles, boundary_psi)` is the space of rotated gradients of cubic stream functions on a triangulation, fitted with a C⁰ interior-penalty regularizer.
+`hyperplane_arrangements.baselines` contains the comparison fits, independent of Sage. `DivergenceFreeGaussian(sites, shape)` is the matrix-valued Gaussian kernel with `velocity_matrix`, `normal_matrix`, `curl_matrix`, `fit(targets, ridge)` and `fit_boundary_penalized(targets, ridge, weight, normal_rows)`. `P3StreamSpace(nodes, triangles, boundary_psi)` is the space of rotated gradients of cubic stream functions on a triangulation, fitted with a C⁰ interior-penalty regularizer.
 
 [Vector-field reconstruction examples](notebooks/reconstruction/planar_interpolation.ipynb) · [Experiments of the fitting paper](notebooks/reconstruction/paper_experiments.ipynb)
 

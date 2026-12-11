@@ -71,12 +71,12 @@ def homogeneous_generators(complex_, smoothness):
     return VectorFieldModule([VectorField(g, S) for g in minimal])
 
 
-def affine_component(complex_, generators, k):
+def affine_component(complex_, generators, degree):
     """Restrict the degree-k graded component to x0=1 and unpack the cells."""
     d = complex_.d
     S = complex_.cells[0].domain.S
     result = []
-    for homogeneous in generators.graded_component(k):
+    for homogeneous in generators.graded_component(degree):
         flat = [p.subs({S.gen(d): 1}) for p in homogeneous]
         locals_ = [VectorField(vector(S, flat[c*d:(c+1)*d]), S)
                    for c in range(len(complex_.cells))]

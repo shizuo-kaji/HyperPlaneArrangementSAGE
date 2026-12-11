@@ -117,11 +117,10 @@ def test_exact_basis_in_local_legendre_coordinates(strip):
 
     rng = np.random.default_rng(4)
     points = np.column_stack((rng.uniform(0, 2, 30), rng.uniform(0, 1, 30)))
-    for smoothness, divergence_free in ((0, False), (1, False), (0, True)):
+    for smoothness, constraint in ((0, None), (1, None), (0, 'divergence-free')):
         field = LocalLegendreField(strip, 4)
         Z, dimension = exact_legendre_basis(strip, 4, smoothness=smoothness,
-                                            divergence_free=divergence_free)
-        constraint = 'divergence-free' if divergence_free else None
+                                            constraint=constraint)
         assert dimension == Z.shape[1] == strip.dimension(4, 'syzygy', smoothness,
                                                           constraint=constraint)
         assert Z.shape[0] == field.coefficients.size
@@ -131,15 +130,14 @@ def test_exact_basis_in_local_legendre_coordinates(strip):
         field.coefficients[:] = (Z @ rng.normal(size=dimension)).reshape(field.coefficients.shape)
         flat = field.coefficients.ravel()
         assert np.allclose(field.velocity_matrix(points) @ flat, field.evaluate(points).ravel())
-        assert np.allclose(field.vorticity_matrix(points) @ flat, field.vorticity(points))
+        assert np.allclose(field.curl_matrix(points) @ flat, field.vorticity(points))
+        assert np.allclose(field.divergence_matrix(points) @ flat, field.divergence(points))
         nodes, normals, owners = field.boundary_nodes(7)
         leak = field.normal_matrix(nodes, normals, owners) @ flat
         assert len(nodes) == 6 * 7 and np.max(np.abs(leak)) < 1e-12
         assert np.max(np.abs(leak)) == pytest.approx(np.max(field.boundary_leakage(7)), abs=1e-13)
-        if divergence_free:
-            divergence = (field.evaluate(points, (1, 0))[:, 0]
-                          + field.evaluate(points, (0, 1))[:, 1])
-            assert np.max(np.abs(divergence)) < 1e-12
+        if constraint == 'divergence-free':
+            assert np.max(np.abs(field.divergence(points))) < 1e-12
 
     # The same exact space by facet restriction.
     Z, _ = exact_legendre_basis(strip, 4)

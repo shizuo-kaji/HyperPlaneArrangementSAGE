@@ -50,7 +50,7 @@ def test_planar_count_matches_mobius_inversion():
             tuple(sorted(set(F(random.randint(-2, 2)) for _ in range(random.randint(0, 3)))))
             for _ in normals
         )
-        assert geometry.chamber_count(normals, offs) == geometry.mobius_region_count(geometry.build_flats(normals, offs), 2)
+        assert geometry.chamber_count(normals, offs) == geometry.mobius_chamber_count(geometry.build_flats(normals, offs), 2)
 
 
 # --------------------------------------------------------------------------- #
@@ -168,7 +168,7 @@ def test_repeated_and_rescaled_rational_planes_define_the_same_flats():
     flats = geometry.build_flats(normals, offsets)
     assert len(flats) == 4
     assert sorted(f.rank for f in flats) == [0, 1, 1, 2]
-    assert geometry.mobius_region_count(list(reversed(flats)), 3) == 4
+    assert geometry.mobius_chamber_count(list(reversed(flats)), 3) == 4
     assert geometry.chamber_count(normals, offsets) == 4
     for flat in flats:
         assert len(flat.hull) == 3 - flat.rank

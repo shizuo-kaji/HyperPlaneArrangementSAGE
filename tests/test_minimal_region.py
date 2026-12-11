@@ -119,8 +119,8 @@ def test_minimizer_records_its_constructive_generators():
 def test_default_cpp_solver_path_sits_next_to_the_module():
     """The wrapper must find the solver in an installed package, not only in a
     source checkout."""
-    path = Path(mr._default_solver_path())
-    assert path.name == "solver"
+    path = mr._default_solver_path()
+    assert path.stem == "solver"
     assert path.parent.parts[-2:] == ("cpp", "minimal_region")
 
 
@@ -147,7 +147,22 @@ def test_generators_with_many_mandatory_lines():
     lines = ((0, 1), (0,), (0,))
     gens = mr.find_generators(normals, lines)
     assert len(gens[0]) + len(gens[1]) + len(gens[2]) == 3
-    assert 1 in gens[0] and mr.generate_subarrangement(normals, lines, gens) == lines
+    assert 1 in gens[0] and mr.constructive_closure(normals, lines, gens) == lines
+
+
+def test_solve_minimal_matches_python_and_cpp_solvers():
+    normals = [(1, 0), (0, 1), (1, 1)]
+    counts = (2, 2, 2)
+    sol = mr.solve_minimal(normals, counts)
+    assert sol.regions == bounds.minchamber_n3(counts)
+    assert mr.solve_minimal(normals, [0, 0, 0]).regions == 1
+    py_sol = mr.solve_minimal(normals, counts, backend="python")
+    assert py_sol.regions == sol.regions
+    try:
+        cpp_sol = mr.solve_minimal(normals, counts, backend="cpp")
+    except RuntimeError as exc:
+        pytest.skip(f"native C++ solver unavailable on this platform: {exc}")
+    assert cpp_sol.regions == sol.regions
 
 
 def test_alternative_minimizers_survive_json_roundtrip(tmp_path):
@@ -181,20 +196,18 @@ def test_planar_measurements_accept_native_sage_rationals():
 
 def test_native_and_python_solvers_match_three_direction_formula(tmp_path):
     import json
-    import os
-    import shutil
     import subprocess
 
-    compiler = shutil.which("c++", path=os.defpath) or shutil.which("c++")
-    if compiler is None:
-        pytest.skip("native solver requires a C++17 compiler")
-    binary = tmp_path / 'solver'
-    source = Path(mr.__file__).parent / 'cpp' / 'minimal_region' / 'solver.cpp'
-    subprocess.run([compiler, '-std=c++17', '-O2', '-pthread', str(source), '-o', str(binary)],
-                   check=True)
+    try:
+        binary = mr.ensure_cpp_solver()
+    except RuntimeError as exc:
+        pytest.skip(f"native solver unavailable: {exc}")
+
     normals = [(1, 2), (2, 1), (3, 3)]
     counts = (2, 3, 2)
-    python = mr.GreedyCutAllSolver(normals, counts).solve_all()
+    python = mr.GreedyCutAllSolver(
+        normals, counts, backend="python", return_all_minimal=True
+    ).solve_all()
     # Independent exhaustive offset enumeration under translation of the
     # first two classes. The third class remains completely free on the pool.
     from itertools import combinations
@@ -205,10 +218,19 @@ def test_native_and_python_solvers_match_three_direction_formula(tmp_path):
                      for v in combinations(pool, 3) if 0 in v
                      for w in combinations(pool, 2))
     assert exhaustive == python[counts].regions == bounds.minchamber_n3(counts)
+
+    def witness_set(sol):
+        return {(c.offsets_by_dir, c.seed_points) for c in (sol, *sol.alternatives)}
+
     for threads, dedup in ((1, 'exact'), (2, 'exact'), (2, 'hash')):
-        result = mr.CppGreedyCutAllSolver(normals, counts, threads=threads, dedup=dedup,
-                                          split_depth=2, solver_path=binary).solve_all()
+        result = mr.GreedyCutAllSolver(
+            normals, counts, backend="cpp", threads=threads, dedup=dedup,
+            split_depth=2, return_all_minimal=True, solver_path=binary
+        ).solve_all()
         assert {k: s.regions for k, s in result.items()} == {k: s.regions for k, s in python.items()}
+        assert {k: witness_set(s) for k, s in result.items()} == {
+            k: witness_set(s) for k, s in python.items()
+        }
         assert all(geometry.chamber_count(s.normals, s.offsets_by_dir) == s.regions
                    for s in result.values())
     # A positional output path receives finalized records as the search runs.
@@ -218,8 +240,8 @@ def test_native_and_python_solvers_match_three_direction_formula(tmp_path):
     input_path.write_text(json.dumps(dict(normals=normals, max_counts=counts, threads=2,
                                          split_depth=2, dedup="exact", return_all_minimal=True)))
     checkpoint, final = tmp_path / "checkpoint.json", tmp_path / "stdout.json"
-    subprocess.run([binary, input_path, checkpoint], check=True)
-    final.write_bytes(subprocess.check_output([binary, input_path]))
+    subprocess.run([str(binary), str(input_path), str(checkpoint)], check=True)
+    final.write_bytes(subprocess.check_output([str(binary), str(input_path)]))
 
     def wire_records(path):
         records = {}
@@ -240,16 +262,57 @@ def test_native_and_python_solvers_match_three_direction_formula(tmp_path):
     # A determinant outside the native coordinate range must be reported,
     # including when parallel execution is requested.
     with pytest.raises(subprocess.CalledProcessError):
-        mr.CppGreedyCutAllSolver([(2**36, 1), (1, 2**36), (0, 1)], [1]*3,
-                                 threads=2, solver_path=binary).solve_all()
+        mr.GreedyCutAllSolver([(2**36, 1), (1, 2**36), (0, 1)], [1]*3,
+                              backend="cpp", threads=2, solver_path=binary).solve_all()
 
 
-@pytest.mark.parametrize("solver", [mr.GreedyCutAllSolver, mr.CppGreedyCutAllSolver])
-def test_solver_rejects_invalid_multiplicity_before_merging(solver):
+def test_python_multiprocess_matches_single_process():
+    normals = [(1, 0), (0, 1), (1, 1), (1, -1)]
+    counts = (3, 3, 2, 1)
+    single = mr.GreedyCutAllSolver(normals, counts, backend="python", threads=1, return_all_minimal=True).solve_all()
+    multi = mr.GreedyCutAllSolver(normals, counts, backend="python", threads=2, return_all_minimal=True).solve_all()
+    assert {k: s.regions for k, s in single.items()} == {k: s.regions for k, s in multi.items()}
+    assert {
+        k: {(c.offsets_by_dir, c.seed_points) for c in (s, *s.alternatives)}
+        for k, s in single.items()
+    } == {
+        k: {(c.offsets_by_dir, c.seed_points) for c in (s, *s.alternatives)}
+        for k, s in multi.items()
+    }
+
+
+def test_auto_backend_selection_and_fallback(monkeypatch, tmp_path):
+    # Small / quasi-saturated cases choose Python even when C++ is present.
+    assert mr.GreedyCutAllSolver([(1, 0), (0, 1), (1, 1)], (3, 3, 3)).resolved_backend == "python"
+    assert mr.GreedyCutAllSolver([(1, 0), (0, 1), (1, 1), (1, -1)], (8, 8, 1, 1)).resolved_backend == "python"
+
+    # Large cases prefer C++ when available and fall back cleanly to Python when unavailable.
+    fake_bin = tmp_path / "fake_solver"
+    fake_bin.write_bytes(b"not-a-binary")
+    assert not mr._is_runnable_native_binary(fake_bin)
+
+    monkeypatch.setattr(mr, "ensure_cpp_solver", lambda *a, **kw: fake_bin)
+    large = mr.GreedyCutAllSolver([(1, 0), (0, 1), (1, 1), (1, -1)], (4, 2, 4, 2))
+    assert large.resolved_backend == "cpp" and large.threads >= 1
+
+    def missing(*a, **kw):
+        raise RuntimeError("no compiler")
+
+    monkeypatch.setattr(mr, "ensure_cpp_solver", missing)
+    fallback = mr.GreedyCutAllSolver([(1, 0), (0, 1), (1, 1), (1, -1)], (4, 2, 4, 2))
+    assert fallback.resolved_backend == "python"
+    with pytest.raises(RuntimeError, match="no compiler"):
+        mr.GreedyCutAllSolver([(1, 0), (0, 1), (1, 1), (1, -1)], (4, 2, 4, 2), backend="cpp")
+
+
+@pytest.mark.parametrize("backend", ["auto", "python", "cpp"])
+def test_solver_rejects_invalid_multiplicity_before_merging(backend):
     with pytest.raises(ValueError, match="multiplicity"):
-        solver([(0, 1), (0, -1)], [-1, 2])
+        mr.GreedyCutAllSolver([(0, 1), (0, -1)], [-1, 2], backend=backend)
     with pytest.raises(ValueError, match="multiplicity"):
-        solver([(0, 1)], [1.5])
+        mr.GreedyCutAllSolver([(0, 1)], [1.5], backend=backend)
+    with pytest.raises(ValueError, match="backend"):
+        mr.GreedyCutAllSolver([(0, 1)], [1], backend="unknown")
 
 
 
@@ -263,7 +326,7 @@ def test_rational_planar_normals_and_counts_share_one_geometry():
     normals = [(Fraction(1, 2), -1), (-3, 6), (1, 0)]
     offsets = [[Fraction(1, 2), 1], [-3], [0]]
     assert geometry.chamber_count(iter(normals), iter(offsets)) == 6
-    assert geometry.mobius_region_count(geometry.build_flats(normals, offsets), 2) == 6
+    assert geometry.mobius_chamber_count(geometry.build_flats(normals, offsets), 2) == 6
     solver = mr.GreedyCutAllSolver(normals, [1, 1, 1])
     assert solver.normals == ((1, -2), (1, 0))
     assert solver.solve_all()[(2, 1)].regions == 6

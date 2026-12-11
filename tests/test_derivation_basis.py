@@ -46,22 +46,23 @@ def test_derivative_coordinate_name_collision_and_custom_symbols():
 ])
 def test_minimal_linear_and_syzygy_generators(rows, n, degrees):
     A = HyperplaneArrangement(matrix(QQ, rows) if rows else matrix(QQ, 0, n))
-    for method in [A.compute_basis_linear, A.compute_basis_syzygy]:
-        generators = method(verbose=False)
+    for method in ('linear', 'syzygy'):
+        generators = A.minimal_generators(method=method)
         assert generators.degrees() == degrees
         assert A.saito(generators).generates()
-    assert A.compute_basis_linear(0, verbose=False).degrees() == [d for d in degrees if d == 0]
+    assert A.minimal_generators(method='linear', max_degree=0).degrees() == [d for d in degrees if d == 0]
 
 
 def test_graded_generators_use_arrangement_coordinates_in_finite_characteristic():
     S = PolynomialRing(GF(3), 'a,b,c')
     a, b, c = S.gens()
     A = HyperplaneArrangement.from_polynomial(a*b*(a+b))
-    for generators in [A.compute_basis(2), A.compute_basis_linear(verbose=False),
-                       A.compute_basis_syzygy(verbose=False)]:
-        assert all(g.S is S and A.is_in_DA(g) for g in generators)
-    assert A.compute_basis_linear(verbose=False).degrees() == [0, 1, 2]
-    assert A.compute_basis_syzygy(verbose=False).degrees() == [0, 1, 2]
+    for generators in [A.graded_basis(2), A.minimal_generators(method='linear'),
+                       A.minimal_generators(method='syzygy')]:
+        assert all(g.S is S and A.is_logarithmic(g) for g in generators)
+    assert A.graded_basis(0).degrees() == [0]
+    assert A.minimal_generators(method='linear').degrees() == [0, 1, 2]
+    assert A.minimal_generators(method='syzygy').degrees() == [0, 1, 2]
 
 
 def test_minimal_subset_of_deconed_fields_with_conflicting_coordinate_names():

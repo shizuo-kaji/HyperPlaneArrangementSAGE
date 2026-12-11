@@ -20,8 +20,6 @@ _EXPORTS = {
     'square_annulus': 'piecewise',
     'irregular_annulus': 'piecewise',
     'plus_shape': 'piecewise',
-    'ConvexPolygonFlow': 'tangential_field',
-    'Vortex': 'tangential_field',
 }
 
 __all__ = list(_EXPORTS)

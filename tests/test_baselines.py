@@ -12,8 +12,8 @@ def test_kernel_columns_are_divergence_free_with_the_stated_curl():
     points = rng.uniform(0, 1, size=(6, 2))
     h = 1e-5
     ex, ey = np.array([h, 0.0]), np.array([0.0, h])
-    dx = (kernel.matrix(points + ex) - kernel.matrix(points - ex)) / (2 * h)
-    dy = (kernel.matrix(points + ey) - kernel.matrix(points - ey)) / (2 * h)
+    dx = (kernel.velocity_matrix(points + ex) - kernel.velocity_matrix(points - ex)) / (2 * h)
+    dy = (kernel.velocity_matrix(points + ey) - kernel.velocity_matrix(points - ey)) / (2 * h)
     assert np.max(np.abs(dx[0::2] + dy[1::2])) < 1e-8
     assert np.allclose(dx[1::2] - dy[0::2], kernel.curl_matrix(points), atol=1e-7)
     assert np.allclose(kernel.gram, kernel.gram.T)
@@ -30,7 +30,7 @@ def test_spatial_kernel_is_divergence_free():
     for q in range(3):
         e = np.zeros(3)
         e[q] = h
-        divergence = divergence + (kernel.matrix(points + e) - kernel.matrix(points - e))[q::3] / (2 * h)
+        divergence = divergence + (kernel.velocity_matrix(points + e) - kernel.velocity_matrix(points - e))[q::3] / (2 * h)
     assert np.max(np.abs(divergence)) < 1e-8
     assert kernel.diagonal == pytest.approx(4 * 0.8 ** 2)
     with pytest.raises(NotImplementedError):
@@ -60,7 +60,7 @@ def test_ridge_and_boundary_penalized_fits_solve_their_equations():
         gradient = G.T @ (G @ c - B) + mu * N.T @ (N @ c - g[:, None]) + 0.05 * G @ c
         assert np.max(np.abs(gradient)) < 1e-6
         leaks.append(np.max(np.abs(N @ c - g[:, None])))
-        assert np.allclose(kernel.velocity(c[:, 0])(wall).ravel(), kernel.matrix(wall) @ c[:, 0])
+        assert np.allclose(kernel.velocity(c[:, 0])(wall).ravel(), kernel.velocity_matrix(wall) @ c[:, 0])
     assert leaks[1] < leaks[0]
     homogeneous = kernel.fit_boundary_penalized(B, 0.05, 1.0, N)
     assert np.allclose(homogeneous, kernel.fit_boundary_penalized(B, 0.05, 1.0, N, np.zeros(5)))

@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Hyperplane Arrangements &amp; Polyhedral Vector Fields — Interactive Lab</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-badge">D(A) &amp; V<sub>&part;</sub></div>
+        <div>
+          <h1 data-i18n="appTitle"></h1>
+          <p class="subtitle" data-i18n="appSubtitle"></p>
+        </div>
+      </div>
+      <a class="gh-link" href="https://github.com/shizuo-kaji/HyperPlaneArrangementSAGE" target="_blank" rel="noopener noreferrer">GitHub Repository &nearr;</a>
+    </div>
+  </header>
+
+  <section class="roadmap-bar">
+    <div class="roadmap-inner" id="roadmap-strip"></div>
+  </section>
+
+  <nav class="tab-bar" role="tablist">
+    <button class="tab-btn active" data-tab="arrangements" role="tab" aria-selected="true" data-i18n="tabArrangements"></button>
+    <button class="tab-btn" data-tab="chambers" role="tab" aria-selected="false" data-i18n="tabChambers"></button>
+    <button class="tab-btn" data-tab="recon2d" role="tab" aria-selected="false" data-i18n="tabRecon2d"></button>
+    <button class="tab-btn" data-tab="recon3d" role="tab" aria-selected="false" data-i18n="tabRecon3d"></button>
+  </nav>
+
+  <main class="workspace">
+    <!-- TAB 1: CENTRAL ARRANGEMENTS & SAITO CRITERION -->
+    <section id="panel-arrangements" class="tab-panel active">
+      <div class="lab-grid">
+        <aside class="sidebar">
+          <div class="card">
+            <h2 data-i18n="arrPresetHeading"></h2>
+            <div class="preset-group" id="arr-presets"></div>
+            <div class="form-row">
+              <label data-i18n="arrAddLabel"></label>
+              <div class="inline-inputs">
+                <input id="arr-nx" type="number" value="1" min="-5" max="5" step="1" aria-label="a">
+                <input id="arr-ny" type="number" value="1" min="-5" max="5" step="1" aria-label="b">
+                <input id="arr-nz" type="number" value="1" min="-5" max="5" step="1" aria-label="c">
+                <button id="arr-add-btn" class="btn primary" type="button" data-i18n="addBtn"></button>
+              </div>
+            </div>
+            <div class="btn-row">
+              <button id="arr-search-free" class="btn secondary" type="button" data-i18n="searchFreeBtn"></button>
+              <button id="arr-reset-btn" class="btn ghost" type="button" data-i18n="resetBtn"></button>
+            </div>
+            <div id="arr-free-hits" class="mini-note"></div>
+          </div>
+
+          <div class="card">
+            <h2 data-i18n="arrPlanesHeading"></h2>
+            <p class="hint" data-i18n="arrPlanesHint"></p>
+            <div id="arr-plane-list" class="plane-list"></div>
+          </div>
+
+          <div class="card theory-card">
+            <h2 data-i18n="theoryCardTitle"></h2>
+            <div id="arr-theory-body" class="theory-body"></div>
+          </div>
+        </aside>
+
+        <div class="stage-col">
+          <div class="dual-canvas-row">
+            <div class="card canvas-card">
+              <div class="card-head">
+                <h3 data-i18n="arrSliceTitle"></h3>
+                <div class="compact-control">
+                  <label data-i18n="arrGenSelect"></label>
+                  <select id="arr-gen-select"></select>
+                </div>
+              </div>
+              <canvas id="arr-2d-canvas" class="viz-canvas"></canvas>
+              <div class="canvas-caption" data-i18n="arrSliceCaption"></div>
+            </div>
+
+            <div class="card canvas-card">
+              <div class="card-head">
+                <h3 data-i18n="arrSphereTitle"></h3>
+                <button id="arr-cam-reset" class="btn ghost small" type="button" data-i18n="resetViewBtn"></button>
+              </div>
+              <canvas id="arr-3d-canvas" class="viz-canvas"></canvas>
+              <div class="canvas-caption" data-i18n="arrSphereCaption"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3 data-i18n="arrAlgebraTitle"></h3>
+              <div id="arr-status-badge" class="status-badge"></div>
+            </div>
+            <div class="stat-strip" id="arr-stats"></div>
+            <div class="algebra-split">
+              <div>
+                <h4 data-i18n="arrGensHeading"></h4>
+                <div id="arr-gens-list" class="mono-list"></div>
+                <h4 data-i18n="arrSaitoHeading"></h4>
+                <div id="arr-saito-box" class="saito-box"></div>
+              </div>
+              <div>
+                <h4 data-i18n="arrHasseHeading"></h4>
+                <p class="hint" data-i18n="arrHasseHint"></p>
+                <div id="arr-hasse-wrap" class="hasse-wrap"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: PLANAR CHAMBERS & LOWER BOUNDS -->
+    <section id="panel-chambers" class="tab-panel">
+      <div class="lab-grid">
+        <aside class="sidebar">
+          <div class="card">
+            <h2 data-i18n="chPresetHeading"></h2>
+            <div class="preset-group" id="ch-presets"></div>
+            <div class="btn-row">
+              <button id="ch-minimize-btn" class="btn primary" type="button" data-i18n="chMinBtn"></button>
+              <button id="ch-generic-btn" class="btn secondary" type="button" data-i18n="chGenericBtn"></button>
+            </div>
+            <label class="checkbox-row">
+              <input id="ch-snap-half" type="checkbox" checked>
+              <span data-i18n="chSnapLabel"></span>
+            </label>
+          </div>
+
+          <div class="card">
+            <h2 data-i18n="chLinesHeading"></h2>
+            <p class="hint" data-i18n="chLinesHint"></p>
+            <div id="ch-controls-list" class="offset-controls"></div>
+          </div>
+
+          <div class="card theory-card">
+            <h2 data-i18n="theoryCardTitle"></h2>
+            <div id="ch-theory-body" class="theory-body"></div>
+          </div>
+        </aside>
+
+        <div class="stage-col">
+          <div class="card canvas-card">
+            <div class="card-head">
+              <h3 data-i18n="chCanvasTitle"></h3>
+              <div id="ch-b2-badge" class="status-badge"></div>
+            </div>
+            <canvas id="ch-canvas" class="viz-canvas tall"></canvas>
+            <div class="legend-strip" id="ch-legend"></div>
+          </div>
+
+          <div class="card">
+            <h3 data-i18n="chBoundsTitle"></h3>
+            <div class="stat-strip" id="ch-stats"></div>
+            <div class="bounds-grid" id="ch-bounds-detail"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: 2D TANGENTIAL & PIECEWISE RECONSTRUCTION -->
+    <section id="panel-recon2d" class="tab-panel">
+      <div class="lab-grid">
+        <aside class="sidebar">
+          <div class="card">
+            <h2 data-i18n="r2DomainHeading"></h2>
+            <div class="form-row">
+              <label for="r2-domain" data-i18n="domainLabel"></label>
+              <select id="r2-domain"></select>
+            </div>
+            <div class="form-row">
+              <label for="r2-flow" data-i18n="flowLabel"></label>
+              <select id="r2-flow"></select>
+            </div>
+            <div class="form-row">
+              <label for="r2-constraint" data-i18n="constraintLabel"></label>
+              <select id="r2-constraint"></select>
+            </div>
+            <div class="form-row" id="r2-smooth-row">
+              <label for="r2-smoothness" data-i18n="smoothnessLabel"></label>
+              <select id="r2-smoothness">
+                <option value="0">C⁰ (Continuous traces)</option>
+                <option value="1">C¹ (Smooth traces &amp; normal deriv.)</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label for="r2-obs-mode" data-i18n="obsModeLabel"></label>
+              <select id="r2-obs-mode"></select>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2 data-i18n="r2FitHeading"></h2>
+            <div class="slider-row">
+              <label><span data-i18n="degreeLabel"></span><strong id="r2-deg-val">6</strong></label>
+              <input id="r2-degree" type="range" min="1" max="8" value="6" step="1">
+            </div>
+            <div class="slider-row">
+              <label><span data-i18n="samplesLabel"></span><strong id="r2-nobs-val">48</strong></label>
+              <input id="r2-nobs" type="range" min="12" max="100" value="48" step="4">
+            </div>
+            <div class="slider-row">
+              <label><span data-i18n="noiseLabel"></span><strong id="r2-noise-val">0.03</strong></label>
+              <input id="r2-noise" type="range" min="0" max="0.15" value="0.03" step="0.01">
+            </div>
+            <div class="btn-row">
+              <button id="r2-loocv-btn" class="btn primary" type="button" data-i18n="loocvBtn"></button>
+              <button id="r2-resample-btn" class="btn secondary" type="button" data-i18n="resampleBtn"></button>
+            </div>
+            <div class="btn-row">
+              <button id="r2-play-btn" class="btn ghost" type="button" data-i18n="pauseParticlesBtn"></button>
+              <button id="r2-clear-custom-btn" class="btn ghost" type="button" data-i18n="clearClicksBtn"></button>
+            </div>
+            <div id="r2-loocv-chart" class="loocv-chart"></div>
+          </div>
+
+          <div class="card theory-card">
+            <h2 data-i18n="theoryCardTitle"></h2>
+            <div id="r2-theory-body" class="theory-body"></div>
+          </div>
+        </aside>
+
+        <div class="stage-col">
+          <div class="dual-canvas-row">
+            <div class="card canvas-card">
+              <div class="card-head">
+                <h3 data-i18n="r2UncTitle"></h3>
+                <span id="r2-unc-dim" class="badge-pill"></span>
+              </div>
+              <canvas id="r2-unc-canvas" class="viz-canvas"></canvas>
+              <div class="canvas-caption" data-i18n="r2CanvasHint"></div>
+            </div>
+
+            <div class="card canvas-card">
+              <div class="card-head">
+                <h3 data-i18n="r2TgtTitle"></h3>
+                <span id="r2-tgt-dim" class="badge-pill accent"></span>
+              </div>
+              <canvas id="r2-tgt-canvas" class="viz-canvas"></canvas>
+              <div class="canvas-caption" data-i18n="r2ParticleHint"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3 data-i18n="r2MetricsTitle"></h3>
+            <div class="table-wrap">
+              <table class="metrics-table" id="r2-metrics-table"></table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: 3D POLYHEDRAL RECONSTRUCTION -->
+    <section id="panel-recon3d" class="tab-panel">
+      <div class="lab-grid">
+        <aside class="sidebar">
+          <div class="card">
+            <h2 data-i18n="r3DomainHeading"></h2>
+            <div class="form-row">
+              <label for="r3-domain" data-i18n="domainLabel"></label>
+              <select id="r3-domain"></select>
+            </div>
+            <div class="form-row">
+              <label for="r3-model" data-i18n="r3ModelLabel"></label>
+              <select id="r3-model"></select>
+            </div>
+            <div class="slider-row">
+              <label><span data-i18n="degreeLabel"></span><strong id="r3-deg-val">5</strong></label>
+              <input id="r3-degree" type="range" min="2" max="6" value="5" step="1">
+            </div>
+            <div class="slider-row">
+              <label><span data-i18n="samplesLabel"></span><strong id="r3-nobs-val">100</strong></label>
+              <input id="r3-nobs" type="range" min="30" max="180" value="100" step="10">
+            </div>
+            <div class="slider-row">
+              <label><span data-i18n="noiseLabel"></span><strong id="r3-noise-val">0.04</strong></label>
+              <input id="r3-noise" type="range" min="0" max="0.12" value="0.04" step="0.01">
+            </div>
+            <div class="btn-row">
+              <button id="r3-resample-btn" class="btn primary" type="button" data-i18n="resampleBtn"></button>
+              <button id="r3-play-btn" class="btn secondary" type="button" data-i18n="pauseParticlesBtn"></button>
+            </div>
+            <div class="btn-row">
+              <button id="r3-reset-cam-btn" class="btn ghost" type="button" data-i18n="resetViewBtn"></button>
+              <button id="r3-reset-part-btn" class="btn ghost" type="button" data-i18n="resetParticlesBtn"></button>
+            </div>
+          </div>
+
+          <div class="card theory-card">
+            <h2 data-i18n="theoryCardTitle"></h2>
+            <div id="r3-theory-body" class="theory-body"></div>
+          </div>
+        </aside>
+
+        <div class="stage-col">
+          <div class="dual-canvas-row">
+            <div class="card canvas-card">
+              <div class="card-head">
+                <h3 data-i18n="r3UncTitle"></h3>
+                <span id="r3-unc-badge" class="badge-pill"></span>
+              </div>
+              <canvas id="r3-unc-canvas" class="viz-canvas"></canvas>
+              <div class="canvas-caption" data-i18n="r3DragHint"></div>
+            </div>
+
+            <div class="card canvas-card">
+              <div class="card-head">
+                <h3 data-i18n="r3TgtTitle"></h3>
+                <span id="r3-tgt-badge" class="badge-pill accent"></span>
+              </div>
+              <canvas id="r3-tgt-canvas" class="viz-canvas"></canvas>
+              <div class="canvas-caption" data-i18n="r3LegendHint"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3 data-i18n="r3MetricsTitle"></h3>
+            <div class="stat-strip" id="r3-stats"></div>
+            <div class="table-wrap">
+              <table class="metrics-table" id="r3-metrics-table"></table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span data-i18n="footerText"></span>
+  </footer>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

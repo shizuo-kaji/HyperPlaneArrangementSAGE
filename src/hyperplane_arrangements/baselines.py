@@ -54,13 +54,13 @@ class DivergenceFreeGaussian:
         self._eigen = None
         self._normal_equations = None
 
-    def matrix(self, points):
+    def velocity_matrix(self, points):
         """Velocity at the points as a matrix acting on the coefficients."""
         return divergence_free_gaussian(points, self.sites, self.shape)
 
     def normal_matrix(self, points, normals):
         """Normal velocity at the points for the given unit normals."""
-        values = self.matrix(points).reshape(len(points), self.d, -1)
+        values = self.velocity_matrix(points).reshape(len(points), self.d, -1)
         return np.einsum('nqj,nq->nj', values, np.asarray(normals, dtype=float))
 
     def curl_matrix(self, points):
@@ -80,7 +80,7 @@ class DivergenceFreeGaussian:
     def velocity(self, coefficients):
         """The field with the given coefficients, as a function of an ``(N, d)`` array."""
         coefficients = np.asarray(coefficients, dtype=float)
-        return lambda points: (self.matrix(points) @ coefficients).reshape(len(points), self.d)
+        return lambda points: (self.velocity_matrix(points) @ coefficients).reshape(len(points), self.d)
 
     def fit(self, targets, ridge):
         r"""Coefficients of `(G + \lambda I)c = b` for every column of ``targets``.

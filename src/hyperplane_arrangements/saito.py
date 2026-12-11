@@ -36,16 +36,16 @@ class SaitoCriterion:
         self.matrix.set_immutable()
 
     @classmethod
-    def from_module(cls, full_generator_matrix, candidates=None):
+    def from_module(cls, full_generator_matrix, generators=None):
         r"""Test candidates in the row span of a full generator matrix over a polynomial ring.
 
         For a matrix with r columns over S=K[x_1,...,x_d], verify that its
         row span has rank r and is reflexive, then use the monic gcd of its
         r-minors as the determinantal divisor. The supplied matrix fixes the
-        target even when a separate candidate list is given. If candidates
+        target even when a separate candidate list is given. If generators
         are omitted, use the original rows in their supplied order.
         """
-        return cls(_ReflexiveModuleTarget(full_generator_matrix), candidates)
+        return cls(_ReflexiveModuleTarget(full_generator_matrix), generators)
 
     @classmethod
     def from_hypersurface(cls, polynomial, generators=None):
@@ -357,7 +357,7 @@ class SaitoCriterion:
             result.update(actually_generates=actual, counterexample=generates != actual)
         return result
 
-    def unified_saito_diagnostic(self, *, verify=True):
+    def unified_saito_diagnostic(self, *, verify=False):
         r"""Report what normalised minors alone prove about this list in the target.
 
         The Plücker identities hold for maximal minors by construction.
@@ -515,12 +515,12 @@ class SaitoCriterion:
                     global_pd=global_report['projective_dimension'], global_bound_holds=global_report['ok'],
                     components=components, local_bound_holds=all(r['ok'] for r in components))
 
-    def check_normalised_hilbert_burch(self):
+    def check_normalized_hilbert_burch(self):
         """Compare complementary minors of the coefficient and syzygy matrices."""
         p, ell = self.matrix.dimensions()
         s = p - ell
         if s < 1:
-            raise ValueError('check_normalised_hilbert_burch requires p > ell')
+            raise ValueError('check_normalized_hilbert_burch requires p > ell')
         self._require_membership()
         if not any(self._minors.values()):
             raise ValueError('normalised Hilbert–Burch requires a full rank list')

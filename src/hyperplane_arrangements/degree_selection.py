@@ -134,7 +134,7 @@ def _certified_fit(domain, data, degree, threshold, options):
 
 
 def fit_to_tolerance(domain, data, tolerance, *, method='restriction', smoothness=0,
-                     max_degree=None, exact=None):
+                     constraint=None, max_degree=None, exact=None):
     """First degree attaining a velocity SSE tolerance, starting at zero.
 
     Repeated samples retain their individual target values. The constructive
@@ -151,7 +151,7 @@ def fit_to_tolerance(domain, data, tolerance, *, method='restriction', smoothnes
         if max_degree < 0:
             raise ValueError('max_degree must be nonnegative')
     matching = {'smoothness': smoothness} if hasattr(domain, 'cells') else {}
-    options = dict(method=method, **matching)
+    options = dict(method=method, constraint=constraint, **matching)
     data = InterpolationData.from_pairs(data)
     if not all(np.isfinite(float(v)) for p, u in data for v in (*p, *u)):
         raise ValueError('observation coordinates and velocities must be finite')
@@ -176,7 +176,14 @@ def fit_to_tolerance(domain, data, tolerance, *, method='restriction', smoothnes
     # use the entire sample, preserving repeated observations and their SSE.
     source = lifted if exact else data
     sites = dict(zip(map(tuple, source.points), source.velocities))
-    bound = domain.interpolation_degree_bound(sites, **matching)
+    if constraint in (None, 'tangential'):
+        bound = domain.interpolation_degree_bound(sites, **matching)
+    elif constraint == 'divergence-free':
+        bound = domain.interpolation_degree_bound(sites, divergence_free=True, **matching)
+    else:
+        if max_degree is None:
+            raise ValueError('max_degree is required for general differential constraints')
+        bound = max_degree
     floor = domain.residual_floor(source, exact=exact)
     if exact:
         impossible = cert_threshold < floor

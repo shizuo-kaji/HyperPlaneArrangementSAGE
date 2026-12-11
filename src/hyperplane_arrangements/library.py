@@ -3,8 +3,10 @@ A library of well-known hyperplane arrangements.
 """
 
 from itertools import combinations, permutations, product
-from sage.all import identity_matrix, matrix, QQ, vector
+from operator import index
+from sage.all import ZZ, identity_matrix, matrix, QQ, random_vector, vector
 from .arrangement import HyperplaneArrangement
+from .utils import coordinate_vectors
 from .vector_field import VectorField
 
 
@@ -137,6 +139,30 @@ def boolean(n, base_field=QQ):
     Free with exponents ``(1, ..., 1)``.
     """
     return HyperplaneArrangement(identity_matrix(base_field, n))
+
+
+def generic(n, num_planes, base_field=QQ):
+    """Return a random generic central arrangement with ``num_planes`` planes in dimension ``n``."""
+    n, num_planes = index(n), index(num_planes)
+    if n < 0 or num_planes < 0 or (n <= 1 and num_planes > n):
+        raise ValueError('no such generic central arrangement in this dimension')
+    if num_planes == 0:
+        return HyperplaneArrangement(matrix(base_field, 0, n))
+    rows = coordinate_vectors(n) + [[1] * n]
+    while len(rows) < num_planes:
+        dependent = True
+        radius = num_planes
+        while dependent:
+            dependent = False
+            candidate = random_vector(ZZ, n, x=-radius, y=radius + 1)
+            radius += 1
+            for basis in combinations(rows, n - 1):
+                if (matrix(ZZ, basis).stack(candidate)).det() == 0:
+                    dependent = True
+                    break
+            if not dependent:
+                rows.append(candidate)
+    return HyperplaneArrangement(matrix(base_field, num_planes, n, rows[:num_planes]))
 
 
 def boolean_plus_diagonal(n=3, base_field=QQ):

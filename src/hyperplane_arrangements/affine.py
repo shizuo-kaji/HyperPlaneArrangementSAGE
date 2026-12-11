@@ -68,5 +68,5 @@ def yoshinaga_multi_bound(normals, offsets_by_dir, *, base_field=QQ):
     rows = _equations(normals, offsets_by_dir, base_field, dimension=2)
     directions, counts = remove_duplicate_planes(rows[:, :2])
     arrangement = HyperplaneArrangement(directions, multiplicity=counts)
-    d1, d2 = arrangement.compute_multi_minimal_generators().degrees()
+    d1, d2 = arrangement.degrees(weighted=True)
     return int((1 + d1) * (1 + d2))

@@ -107,8 +107,19 @@ def test_every_basis_field_is_exactly_tangential(triangle):
 
 def test_leakage_of_a_basis_field_is_round_off(triangle):
     basis = triangle.basis(3)
-    _, _, leak = triangle.boundary_leakage(basis[0], samples_per_facet=40)
-    assert float(np.max(leak)) < 1e-12
+    leak = triangle.boundary_leakage(basis[0], samples_per_facet=40)
+    assert leak.ndim == 1 and float(np.max(leak)) < 1e-12
+
+
+def test_domain_vorticity_and_divergence_evaluate_at_points(unit_triangle):
+    basis = unit_triangle.basis(4, constraint='divergence-free')
+    field = basis[0]
+    points = np.array([[0.2, 0.3], [0.4, 0.1]])
+    assert np.allclose(unit_triangle.divergence(field, points), 0.0)
+    assert np.allclose(unit_triangle.vorticity(field, points), field.vorticity(points))
+    with pytest.raises(NotImplementedError):
+        ConvexPolyhedralDomain.whole_space(3).vorticity(
+            ConvexPolyhedralDomain.whole_space(3).basis(0)[0], np.zeros((1, 3)))
 
 
 def test_tangency_defect_separates_a_fitted_field_from_an_unconstrained_one(triangle):
@@ -274,6 +285,7 @@ def test_grad_of_b_squared_is_the_vorticity_ambiguity(unit_triangle):
     assert unit_triangle.is_tangential(field)
     boundary, _ = unit_triangle.sample_boundary(40)
     assert np.max(np.abs(unit_triangle.evaluate(field, boundary))) < 1e-12
+    assert np.max(unit_triangle.boundary_leakage(field, samples_per_facet=40)) < 1e-12
     assert unit_triangle.basis(2 * unit_triangle.m - 1, constraint='curl-free')
 
 

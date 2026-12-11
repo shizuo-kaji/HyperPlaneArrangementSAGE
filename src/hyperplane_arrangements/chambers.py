@@ -281,7 +281,7 @@ def _flat_contains_flat(F: Flat, G: Flat, ell: int) -> bool:
     return True
 
 
-def mobius_region_count(flats: Sequence[Flat], ell: int) -> int:
+def mobius_chamber_count(flats: Sequence[Flat], ell: int) -> int:
     r"""Number of regions via Zaslavsky: ``r = sum_F |mu(0hat, F)|``.
 
     ``mu`` is the Moebius function of the intersection poset ordered by reverse

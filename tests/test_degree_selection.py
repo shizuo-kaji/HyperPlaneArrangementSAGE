@@ -137,3 +137,15 @@ def test_measured_data_and_real_extension_sites_allow_numerical_search():
     assert report.degree == 0 and not report.exact
     report = P.fit_to_tolerance([((1.0,), (0.25,))], 1, exact=True)
     assert report.exact and 'residual' in repr(report)
+
+
+def test_fit_to_tolerance_supports_constraints():
+    unit_tri = ConvexPolyhedralDomain.from_vertices([(0, 0), (1, 0), (0, 1)])
+    q = QQ
+    data = [((q(1)/3, q(1)/3), (1, -1))]
+    report = unit_tri.fit_to_tolerance(data, 0, constraint='divergence-free')
+    assert report.exact and report.interpolates and report.field.divergence() == 0
+    with pytest.raises(ValueError, match='max_degree is required'):
+        unit_tri.fit_to_tolerance(data, 0, constraint='harmonic')
+    harm = unit_tri.fit_to_tolerance(data, 0, constraint='harmonic', max_degree=6)
+    assert harm.exact and harm.interpolates and all(c == 0 for c in harm.field.laplacian())

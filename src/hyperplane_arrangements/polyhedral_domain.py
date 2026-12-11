@@ -43,13 +43,14 @@ Affine vector fields are returned in the convention already used by
 :mod:`~hyperplane_arrangements.field_tools`: a :class:`VectorField` with `d`
 components, each a polynomial in the ambient ring ``S`` of the cone that does
 not involve the homogenising variable ``S.gens()[-1]``.  They can therefore be
-passed straight to ``fit``, ``divergence_free()``, ``evaluate_planar_field`` and
+passed straight to ``fit``, ``divergence_free()``, ``field.evaluate(points)`` and
 friends.
 """
 
 from __future__ import annotations
 
 from fractions import Fraction
+from operator import index
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -240,9 +241,10 @@ class ConvexPolyhedralDomain:
         return _project_velocity(self.tangent_space(point), velocity)
 
     # -- the model spaces --------------------------------------------------
-    def monomials(self, k: int) -> List:
-        """The monomials of `R_{\\le k}` in the spatial variables."""
-        return [self._monomial(e) for e in _monomial_exponents(k, self.d)]
+    def monomials(self, degree: int) -> List:
+        """The monomials of `R_{\\le degree}` in the spatial variables."""
+        degree = index(degree)
+        return [self._monomial(e) for e in _monomial_exponents(degree, self.d)]
 
     def _monomial(self, exps: Sequence[int]):
         out = self.S.one()
@@ -251,13 +253,14 @@ class ConvexPolyhedralDomain:
                 out *= self.x[q] ** int(e)
         return out
 
-    def ambient_dimension(self, k: int) -> int:
-        """`\\dim R_{\\le k}^d = d\\binom{k+d}{d}`, the unconstrained model size."""
-        if k < 0:
+    def ambient_dimension(self, degree: int) -> int:
+        """`\\dim R_{\\le degree}^d = d\\binom{degree+d}{d}`, the unconstrained model size."""
+        degree = index(degree)
+        if degree < 0:
             return 0
-        return int(self.d * binomial(k + self.d, self.d))
+        return int(self.d * binomial(degree + self.d, self.d))
 
-    def boundary_matrix(self, k: int):
+    def boundary_matrix(self, degree: int):
         r"""The matrix of `B_k : R_{\le k}^d \to \bigoplus_i (R/(h_i))_{\le k}`.
 
         Columns are indexed by ``(monomial, component)`` pairs in the order of
@@ -269,16 +272,17 @@ class ConvexPolyhedralDomain:
 
         .. math:: \mathrm{Poly}_\partial(\mathcal P)_{\le k} = \ker B_k .
         """
-        if k < 0:
+        degree = index(degree)
+        if degree < 0:
             return zero_matrix(self.K, 0, 0)
-        column_exps = _monomial_exponents(k, self.d)
+        column_exps = _monomial_exponents(degree, self.d)
         n_cols = len(column_exps) * self.d
         if self.m == 0:
             return zero_matrix(self.K, 0, n_cols)
 
         blocks = []
         for i in range(self.m):
-            blocks.append(self._facet_restriction_block(i, k, column_exps))
+            blocks.append(self._facet_restriction_block(i, degree, column_exps))
         n_rows = sum(b.nrows() for b in blocks)
         out = zero_matrix(self.K, n_rows, n_cols)
         offset = 0
@@ -334,62 +338,51 @@ class ConvexPolyhedralDomain:
             out[idx] = out.get(idx, self.K.zero()) + coeff
         return {r: c for r, c in out.items() if c != 0}
 
-    def dimension(self, k: int, method: str = 'restriction', *, constraint=None) -> int:
-        r"""`\dim \mathrm{Poly}_\partial(\mathcal P)_{\le k}`.
+    def dimension(self, degree: int, method: str = 'restriction', *, constraint=None) -> int:
+        r"""`\dim \mathrm{Poly}_\partial(\mathcal P)_{\le degree}`.
 
         ``method='restriction'`` uses `d\binom{k+d}{d} - \operatorname{rank} B_k`;
         ``method='resolution'`` reads it off a graded free resolution of the
         syzygy module, which is the alternating sum of the paper; ``'syzygy'``
         counts an explicit basis.  All three must agree.
         """
-        if k < 0:
+        degree = index(degree)
+        if degree < 0:
             return 0
         if constraint not in (None, 'tangential'):
             if method == 'resolution':
                 raise ValueError("the resolution gives the full tangential dimension")
-            return len(self.basis(k, method=method, constraint=constraint))
+            return len(self.basis(degree, method=method, constraint=constraint))
         if method == 'restriction':
-            B = self.boundary_matrix(k)
-            return self.ambient_dimension(k) - (B.rank() if B.nrows() else 0)
+            B = self.boundary_matrix(degree)
+            return self.ambient_dimension(degree) - (B.rank() if B.nrows() else 0)
         if method == 'resolution':
             if self.m == 0:
-                return self.ambient_dimension(k)
-            return int(self.arrangement.vf_dimension(k))
+                return self.ambient_dimension(degree)
+            return int(self.arrangement.tangential_dimension(degree))
         if method == 'syzygy':
-            return len(self.basis(k, method='syzygy'))
+            return len(self.basis(degree, method='syzygy'))
         raise ValueError(f'unknown method {method!r}')
 
-    def _tangential_basis(self, k: int, method: str = 'restriction') -> VectorFieldModule:
-        r"""A basis of `\mathrm{Poly}_\partial(\mathcal P)_{\le k}`.
-
-        The returned fields have `d` components in ``self.S``, free of the
-        homogenising variable, so they can be handed directly to
-        :meth:`fit`,
-        :meth:`VectorFieldModule.divergence_free` and the ``field_tools``
-        evaluators.
-
-        ``method='restriction'`` (default) takes `\ker B_k` and is independent of
-        any Groebner computation.  ``method='syzygy'`` goes through the graded
-        module `K(Q)` of Jacobian syzygies and the Euler projection
-        `(\mathcal T_k g)_q = g_q(1, x) - x_q g_0(1, x)`; its generators are
-        computed once and reused at every degree.
-        """
-        cached = self._basis_cache.get((k, method))
+    def _tangential_basis(self, degree: int, method: str = 'restriction') -> VectorFieldModule:
+        r"""A basis of `\mathrm{Poly}_\partial(\mathcal P)_{\le degree}`."""
+        degree = index(degree)
+        cached = self._basis_cache.get((degree, method))
         if cached is not None:
             return cached
-        if k < 0:
+        if degree < 0:
             out = VectorFieldModule([])
         elif method == 'restriction':
-            out = self._basis_by_restriction(k)
+            out = self._basis_by_restriction(degree)
         elif method == 'syzygy':
-            out = self._basis_by_syzygy(k)
+            out = self._basis_by_syzygy(degree)
         else:
             raise ValueError(f"unknown method {method!r}; use 'restriction' or 'syzygy'")
-        self._basis_cache[(k, method)] = out
+        self._basis_cache[(degree, method)] = out
         return out
 
-    def _basis_by_restriction(self, k: int) -> VectorFieldModule:
-        column_exps = _monomial_exponents(k, self.d)
+    def _basis_by_restriction(self, degree: int) -> VectorFieldModule:
+        column_exps = _monomial_exponents(degree, self.d)
         monomials = [self._monomial(e) for e in column_exps]
         if self.m == 0:
             gens = []
@@ -400,7 +393,7 @@ class ConvexPolyhedralDomain:
                     gens.append(VectorField(vector(self.S, comps), self.S))
             return VectorFieldModule(gens)
 
-        B = self.boundary_matrix(k)
+        B = self.boundary_matrix(degree)
         kernel = B.right_kernel().matrix()
         gens = []
         for row in kernel.rows():
@@ -413,37 +406,38 @@ class ConvexPolyhedralDomain:
             gens.append(VectorField(vector(self.S, comps), self.S))
         return VectorFieldModule(gens)
 
-    def _basis_by_syzygy(self, k: int) -> VectorFieldModule:
+    def _basis_by_syzygy(self, degree: int) -> VectorFieldModule:
         generators = self.arrangement.tangential_generators()
-        graded = generators.graded_component(k)
+        graded = generators.graded_component(degree)
         if len(graded) == 0:
             return VectorFieldModule([])
         return graded.affine_basis()
 
-    def cross_check(self, k: int) -> bool:
-        """Assert that the two constructions give the same space at degree ``k``.
+    def cross_check(self, degree: int) -> bool:
+        """Assert that the two constructions give the same space at ``degree``.
 
         Returns ``True``; raises :exc:`AssertionError` with the offending
         dimensions otherwise.  This is the practical test that the Euler
         projection, the syzygy coordinates and the facet restrictions all line
         up, and it is cheap enough to run inside a notebook.
         """
-        by_restriction = self.basis(k, method='restriction')
-        by_syzygy = self.basis(k, method='syzygy')
+        degree = index(degree)
+        by_restriction = self.basis(degree, method='restriction')
+        by_syzygy = self.basis(degree, method='syzygy')
         n_r, n_s = len(by_restriction), len(by_syzygy)
         assert n_r == n_s, (
-            f'degree {k}: restriction gives dimension {n_r}, syzygies give {n_s}')
+            f'degree {degree}: restriction gives dimension {n_r}, syzygies give {n_s}')
         if n_r:
             # Every syzygy-route field must satisfy the exact divisibility test.
             for g in by_syzygy:
                 assert self.is_tangential(g), (
-                    f'degree {k}: a syzygy-route basis field is not tangential')
+                    f'degree {degree}: a syzygy-route basis field is not tangential')
             for g in by_restriction:
                 assert self.is_tangential(g), (
-                    f'degree {k}: a restriction-route basis field is not tangential')
-        by_resolution = self.dimension(k, method='resolution')
+                    f'degree {degree}: a restriction-route basis field is not tangential')
+        by_resolution = self.dimension(degree, method='resolution')
         assert n_r == by_resolution, (
-            f'degree {k}: basis size {n_r} but the resolution predicts {by_resolution}')
+            f'degree {degree}: basis size {n_r} but the resolution predicts {by_resolution}')
         return True
 
     def is_tangential(self, field, tolerance: Optional[float] = None) -> bool:
@@ -598,10 +592,10 @@ class ConvexPolyhedralDomain:
         return lagrange_interpolant(self, data, direction, 0, divergence_free)
 
     # -- fitting -----------------------------------------------------------
-    def fit(self, data, k: int, *, method: str = 'restriction',
+    def fit(self, data, degree: int, *, method: str = 'restriction',
             basis: Optional[VectorFieldModule] = None, constraint=None,
             exact_ranks: bool = True, vorticity=()) -> FitReport:
-        r"""Least-squares fit at degree ``k``, with exact rank diagnostics.
+        r"""Least-squares fit at ``degree``, with exact rank diagnostics.
 
         Solves `\min_c \|Ac - b\|^2` over the model space and reports
         `\dim`, `\operatorname{rank} A` and `\operatorname{rank}[A\ b]`.  The
@@ -615,10 +609,11 @@ class ConvexPolyhedralDomain:
         Planar scalar curl observations are pairs ``(point, omega)`` passed in
         ``vorticity``. To fit curl alone, pass an empty velocity dataset.
         """
+        degree = index(degree)
         if basis is not None and constraint is not None:
             raise ValueError('supply either a basis or a differential constraint')
-        model = self.basis(k, method=method, constraint=constraint) if basis is None else list(basis)
-        return _fit_basis(self, data, k, model, vorticity=vorticity, exact_ranks=exact_ranks)
+        model = self.basis(degree, method=method, constraint=constraint) if basis is None else list(basis)
+        return _fit_basis(self, data, degree, model, vorticity=vorticity, exact_ranks=exact_ranks)
 
     def select_degree(self, data, degrees, *, method='restriction', constraint=None):
         """Return (best degree, scores) by leaving out one velocity observation at a time."""
@@ -626,22 +621,24 @@ class ConvexPolyhedralDomain:
 
         return select_degree(self, data, degrees, method=method, constraint=constraint)
 
-    def fit_to_tolerance(self, data, tolerance, *, method='restriction', max_degree=None, exact=None):
+    def fit_to_tolerance(self, data, tolerance, *, method='restriction', constraint=None,
+                         max_degree=None, exact=None):
         """Fit at the least degree attaining the requested velocity SSE."""
         from .degree_selection import fit_to_tolerance
-        return fit_to_tolerance(self, data, tolerance, method=method, max_degree=max_degree, exact=exact)
+        return fit_to_tolerance(self, data, tolerance, method=method, constraint=constraint,
+                                max_degree=max_degree, exact=exact)
 
     def fit_table(self, data, scenarios: Iterable[Tuple[int, int]], *,
-                  method: str = 'restriction') -> List[FitReport]:
+                  method: str = 'restriction', constraint=None) -> List[FitReport]:
         """One :class:`FitReport` per ``(degree, number of observations)`` pair.
 
         Reproduces the paper's rank tables in one call.
         """
         data = InterpolationData.from_pairs(data)
-        return [self.fit(data[:n], k, method=method) for k, n in scenarios]
+        return [self.fit(data[:n], deg, method=method, constraint=constraint) for deg, n in scenarios]
 
     # -- differential constraints -----------------------------------------
-    def basis(self, k: int, method: str = 'restriction', *, constraint=None) -> VectorFieldModule:
+    def basis(self, degree: int, method: str = 'restriction', *, constraint=None) -> VectorFieldModule:
         """A basis of the tangential fields annihilated by a differential operator.
 
         ``constraint`` is one of ``'tangential'``, ``'divergence-free'``,
@@ -650,7 +647,8 @@ class ConvexPolyhedralDomain:
         generating set. A callable may also specify a linear operator returning
         a scalar polynomial or a VectorField of polynomial components.
         """
-        base = self._tangential_basis(k, method=method)
+        degree = index(degree)
+        base = self._tangential_basis(degree, method=method)
         if callable(constraint):
             return base.differential_kernel(constraint)
         if constraint in (None, 'tangential'):
@@ -665,7 +663,7 @@ class ConvexPolyhedralDomain:
             return base.harmonic()
         raise ValueError(f'unknown constraint {constraint!r}')
 
-    def stream_function_basis(self, k: int) -> VectorFieldModule:
+    def stream_function_basis(self, degree: int) -> VectorFieldModule:
         r"""The planar divergence-free tangential fields, built directly.
 
         For a convex polygon with `m` edges and `B = \prod_i h_i`, the map
@@ -681,11 +679,12 @@ class ConvexPolyhedralDomain:
         """
         if self.d != 2:
             raise NotImplementedError('the stream-function construction is planar only')
+        degree = index(degree)
         B = self.facet_product()
-        top = k + 1 - self.m
+        top = degree + 1 - self.m
         potentials = [B * self._monomial(e) for e in _monomial_exponents(top, 2)
                       if self.m or any(e)]
-        modes = self._parallel_trace_modes(k)
+        modes = self._parallel_trace_modes(degree)
         if modes:
             h = self.facet_polynomial(0)
             potentials.extend(h ** j for j in range(1, modes + 1))
@@ -695,11 +694,11 @@ class ConvexPolyhedralDomain:
             for psi in potentials
         ])
 
-    def _parallel_trace_modes(self, k):
+    def _parallel_trace_modes(self, degree):
         """Independent nonconstant potential traces on distinct parallel walls."""
         if self.m < 2 or self.facets[:, :2].rank() != 1:
             return 0
-        return min(max(k + 1, 0), self.m - 1)
+        return min(max(degree + 1, 0), self.m - 1)
 
     def curl_free_kernel_field(self) -> VectorField:
         r"""`\nabla(B^2)` with `B = \prod_i h_i`: the explicit vorticity ambiguity.
@@ -719,19 +718,20 @@ class ConvexPolyhedralDomain:
         return VectorField(vector(self.S, [square.derivative(self.x[q])
                                            for q in range(self.d)]), self.S)
 
-    def stream_function_dimension(self, k: int) -> int:
+    def stream_function_dimension(self, degree: int) -> int:
         """Dimension of the stream-function basis, including the plane and strips."""
         if self.d != 2:
             raise NotImplementedError('the stream-function construction is planar only')
-        if k < 0:
+        degree = index(degree)
+        if degree < 0:
             return 0
-        r = k + 3 - self.m
+        r = degree + 3 - self.m
         products = int(binomial(r, 2)) if r >= 2 else 0
-        return products - int(self.m == 0) + self._parallel_trace_modes(k)
+        return products - int(self.m == 0) + self._parallel_trace_modes(degree)
 
     # -- boundary diagnostics ---------------------------------------------
-    def boundary_leakage(self, field, samples_per_facet: int = 120, seed=None):
-        r"""Sampled `|\xi \cdot n|` on the boundary: points, normals, values.
+    def boundary_leakage(self, field, samples_per_facet: int = 120, seed=None) -> np.ndarray:
+        r"""Sampled `|\xi \cdot n|` on the boundary.
 
         A tangential field leaks only at the level of floating-point error, so
         this is the numerical counterpart of the exact test
@@ -741,9 +741,9 @@ class ConvexPolyhedralDomain:
         """
         points, normals = self.sample_boundary(samples_per_facet, seed=seed)
         if len(points) == 0:
-            return points, normals, np.zeros(0)
+            return np.zeros(0, dtype=float)
         velocities = self.evaluate(field, points)
-        return points, normals, np.abs(np.einsum('ij,ij->i', velocities, normals))
+        return np.abs(np.einsum('ij,ij->i', velocities, normals))
 
     def sample_boundary(self, samples_per_facet: int = 120, seed=None):
         """Boundary sample points with their outward unit normals."""
@@ -843,6 +843,35 @@ class ConvexPolyhedralDomain:
             return np.array([self._evaluate_float(components, p) for p in pts])
         tables = [coefficient_table(c, self.d) for c in components]
         return np.column_stack([evaluate_terms(t, pts) for t in tables])
+
+    def _evaluate_scalar(self, polynomial, points, n_spatial: int) -> np.ndarray:
+        pts = np.asarray(points, dtype=float)
+        if pts.ndim == 1 and not pts.size:
+            return np.zeros(0, dtype=float)
+        pts = np.atleast_2d(pts)
+        if pts.ndim != 2 or pts.shape[1] != n_spatial:
+            raise ValueError(f'expected points with {n_spatial} coordinates')
+        if not len(pts):
+            return np.zeros(0, dtype=float)
+        if hasattr(polynomial, 'monomial_coefficients'):
+            return evaluate_terms(coefficient_table(polynomial, n_spatial), pts)
+        if hasattr(polynomial, 'subs'):
+            vars_ = self.x[:n_spatial]
+            return np.asarray([float(polynomial.subs({**{vars_[q]: p[q] for q in range(n_spatial)},
+                                                       self.x0: 1})) for p in pts], dtype=float)
+        return np.full(len(pts), float(polynomial), dtype=float)
+
+    def vorticity(self, field, points) -> np.ndarray:
+        """Evaluate scalar vorticity ``dv/dx - du/dy`` of a planar field at ``points``."""
+        if self.d != 2:
+            raise NotImplementedError('scalar vorticity is planar only')
+        vf = field if isinstance(field, VectorField) else VectorField(list(field)[:self.d], self.S)
+        return self._evaluate_scalar(vf.curl(), points, 2)
+
+    def divergence(self, field, points) -> np.ndarray:
+        """Evaluate divergence of ``field`` at ``points``."""
+        vf = field if isinstance(field, VectorField) else VectorField(list(field)[:self.d], self.S)
+        return self._evaluate_scalar(vf.divergence(), points, self.d)
 
     # -- display -----------------------------------------------------------
     def _repr_(self) -> str:

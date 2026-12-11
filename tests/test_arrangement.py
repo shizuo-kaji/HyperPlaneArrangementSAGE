@@ -12,7 +12,9 @@ def test_defining_polynomial_multiplicities_and_cached_normals():
     x, y = S.gens()
     A = HyperplaneArrangement.from_polynomial(3*x**2)
     assert A.Q == 3*x and A.multiplicity == [2]
-    assert A.compute_multi_minimal_generators().degrees() == [0, 2]
+    assert A.degrees(weighted=True) == [0, 2]
+    assert A.is_logarithmic([x**2, 1], weighted=True)
+    assert not A.is_logarithmic([x, 1], weighted=True)
     empty = HyperplaneArrangement.from_polynomial(S(1))
     assert empty.mat.dimensions() == (0, 2)
     assert empty.Q.parent() is S and empty.degrees() == [0, 0]
@@ -27,13 +29,13 @@ def test_defining_polynomial_multiplicities_and_cached_normals():
     assert B.mat.is_immutable() and B.mat[0, 0] == 1
     assert B.deletion(1).multiplicity == [2]
     assert B.deletion(1).addition((0, 1)).multiplicity == [2, 1]
-    assert B.localisation_at_prime(B.S.ideal(B.v[0])).multiplicity == [2]
-    assert B.localisation_at_prime(B.S.ideal(0)).mat.dimensions() == (0, 2)
+    assert B.localization_at_prime(B.S.ideal(B.v[0])).multiplicity == [2]
+    assert B.localization_at_prime(B.S.ideal(0)).mat.dimensions() == (0, 2)
     assert empty.product(B).multiplicity == [2, 3]
     assert empty.product(empty).mat.dimensions() == (0, 4)
     point = HyperplaneArrangement(matrix(QQ, 0, 0))
     assert point.is_free and point.projective_dimension() == 0
-    assert point.saito().syzygy_matrix().nrows() == 0 and point.jacob_I().is_zero()
+    assert point.saito().syzygy_matrix().nrows() == 0 and point.jacobian_ideal().is_zero()
     for rows, powers in [([[0, 0]], None), ([[1, 0]], []), ([[1, 0]], [-1])]:
         with pytest.raises(ValueError):
             HyperplaneArrangement(rows, multiplicity=powers)
@@ -80,17 +82,19 @@ def test_single_hyperplane_in_dimension_one_has_only_the_euler_generator():
         assert len(A.tangential_generators()) == 0
     B = HyperplaneArrangement.from_polynomial(t**2)
     assert B.S.variable_names() == ('t',)
-    assert B.compute_multi_minimal_generators().degrees() == [2]
+    assert B.degrees(weighted=True) == [2]
 
 
 def test_generic_arrangement_obeys_rank_and_handles_impossible_sizes():
     from itertools import combinations
-    from hyperplane_arrangements.utils import create_generic_arrangement
+    from hyperplane_arrangements import library
 
-    rows = create_generic_arrangement(3, 6)
-    assert all(matrix(QQ, three).rank() == 3 for three in combinations(rows, 3))
+    A = library.generic(3, 6)
+    assert A.num_planes == 6 and A.n == 3
+    assert all(matrix(QQ, three).rank() == 3 for three in combinations(A.mat.rows(), 3))
+    assert library.generic(3, 0).mat.dimensions() == (0, 3)
     with pytest.raises(ValueError):
-        create_generic_arrangement(1, 2)
+        library.generic(1, 2)
 
 def test_arrangement_from_matrix():
     mat = matrix(QQ, [[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1]])
@@ -104,12 +108,12 @@ def test_arrangement_euler():
     A = HyperplaneArrangement(mat)
     e = A.euler()
     assert len(e) == 2
-    assert A.is_in_DA(e)
+    assert A.is_logarithmic(e)
 
-def test_arrangement_jacob_I():
+def test_arrangement_jacobian_ideal():
     mat = matrix(QQ, [[1, 0], [0, 1]])
     A = HyperplaneArrangement(mat)
-    jac = A.jacob_I()
+    jac = A.jacobian_ideal()
     assert len(jac.gens()) == 2
 
 def test_arrangement_from_Q():
@@ -217,18 +221,11 @@ def test_intersection_lattice_basic_central_arrangement():
     assert not L.is_lequal((0, 1, 2), (0,))
 
 
-def test_intersection_lattice_shim_function():
-    A = HyperplaneArrangement(matrix(QQ, [[1, 0], [0, 1], [1, 1]]))
-    direct = A.intersection_lattice()
-    shimmed = A.intersection_lattice()
-
-    assert set(direct) == set(shimmed)
-
 def test_dimension_formula():
     mat = matrix(QQ, [[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1]])
     A = HyperplaneArrangement(mat)
-    assert A.vf_dimension(2) == 3
-    assert A.vf_dimension(3) == 8
+    assert A.tangential_dimension(2) == 3
+    assert A.tangential_dimension(3) == 8
 
 def test_ntf2_dimension_4_arrangements():
     """The deletions singled out in ``close_to_free.ipynb``.
@@ -300,7 +297,7 @@ def test_free_coord_arrangement_3():
     MG = A.minimal_generators()
     assert len(MG) == 3
     for g in MG:
-        assert A.is_in_DA(g)
+        assert A.is_logarithmic(g)
 
 
 # --- Notebook cell 7: arrangement from defining polynomial ---
@@ -323,7 +320,7 @@ def test_generators_are_in_DA():
     A = HyperplaneArrangement.from_polynomial(x*y*z*(x+y+z))
     assert A.num_planes == 4
     for g in A.minimal_generators():
-        assert A.is_in_DA(g)
+        assert A.is_logarithmic(g)
 
 
 # --- Notebook cell 6, 11: free resolution ---
@@ -489,7 +486,7 @@ def test_multi_arrangement_restriction():
     ]))
     B = A.restriction(3)
     assert B.multiplicity is not None
-    MG = B.compute_multi_minimal_generators()
+    MG = B.minimal_generators(weighted=True)
     assert MG.degrees() == [2, 2, 2, 2]
 
 
@@ -501,7 +498,7 @@ def test_deletion_then_restriction():
     ]))
     B = A.deletion([0]).restriction(1)
     assert B.multiplicity == [1, 1, 1, 1]
-    MG = B.compute_multi_minimal_generators()
+    MG = B.minimal_generators(weighted=True)
     assert MG.degrees() == [1, 1, 2]
 
 
@@ -577,9 +574,9 @@ def test_basis_da_agrees_with_minimal_generators():
     mat = matrix(QQ, [[1,0,0],[0,1,0],[0,0,1],[1,1,1]])
     A = HyperplaneArrangement(mat)
     expected = A.degrees()
-    MG2 = A.compute_basis_syzygy(verbose=False)
+    MG2 = A.minimal_generators(method='syzygy')
     assert MG2.degrees() == expected
-    MG3 = A.compute_basis_linear(verbose=False)
+    MG3 = A.minimal_generators(method='linear')
     assert MG3.degrees() == expected
 
 
@@ -600,7 +597,7 @@ def test_multi_arrangement_all_counts_one_dim3():
     A_multi = HyperplaneArrangement(mat, multiplicity=[1] * A.num_planes)
     
     expected_degrees = A.degrees()
-    multi_gens = A_multi.compute_multi_minimal_generators()
+    multi_gens = A_multi.minimal_generators(weighted=True)
     assert multi_gens.degrees() == expected_degrees
 
 
@@ -610,7 +607,7 @@ def test_multi_arrangement_all_counts_one_dim4():
     A_multi = HyperplaneArrangement(mat, multiplicity=[1] * A.num_planes)
     
     expected_degrees = A.degrees()
-    multi_gens = A_multi.compute_multi_minimal_generators()
+    multi_gens = A_multi.minimal_generators(weighted=True)
     assert multi_gens.degrees() == expected_degrees
 
 
@@ -618,14 +615,12 @@ def test_multi_arrangement_all_counts_one_dim4():
 
 def test_search_free_addition_returns_none_when_nothing_is_found():
     A = HyperplaneArrangement(matrix(QQ, [[1,0,0],[0,1,0],[0,0,1]]))
-    assert A.search_free_addition(a_range=range(0, 1), b_range=range(0, 1),
-                                  verbose=False) is None
+    assert A.search_free_addition(a_range=range(0, 1), b_range=range(0, 1)) is None
 
 
 def test_search_free_addition_returns_a_free_addition_when_one_exists():
     A = HyperplaneArrangement(matrix(QQ, [[1,0,0],[0,1,0],[0,0,1],[1,1,1]]))
-    plane = A.search_free_addition(a_range=range(-2, 3), b_range=range(-2, 3),
-                                   verbose=False)
+    plane = A.search_free_addition(a_range=range(-2, 3), b_range=range(-2, 3))
     assert plane is not None
     assert A.addition(plane).is_free
 
@@ -677,12 +672,12 @@ def test_product_arrangement_is_block_diagonal():
     assert sorted(P.degrees()) == [1, 1, 1, 1, 2]
 
 
-def test_localisation_at_prime_selects_the_right_subarrangement():
+def test_localization_at_prime_selects_the_right_subarrangement():
     mat = matrix(QQ, [[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0]])
     A = HyperplaneArrangement(mat)
     x = A.v
     P = A.S.ideal([x[0], x[1]])
-    loc = A.localisation_at_prime(P)
+    loc = A.localization_at_prime(P)
     # x0, x1 and x0 + x1 lie in P; x2 does not
     assert loc.num_planes == 3
     assert A.local_projective_dimension(P) == loc.projective_dimension()
@@ -694,7 +689,7 @@ def test_euler_restriction_lands_in_the_restricted_derivation_module():
     AH, restricted = A.euler_restriction(1)
     assert AH.n == A.n - 1
     assert len(restricted) == len(A.minimal_generators())
-    assert all(AH.is_in_DA(r.v) for r in restricted)
+    assert all(AH.is_logarithmic(r.v) for r in restricted)
     # A is free but the restriction is not; it is strictly plus-one generated
     assert bool(A.is_free) and not AH.is_free
     assert AH.is_spog()

@@ -32,13 +32,19 @@
 
 namespace {
 
+#if defined(__SIZEOF_INT128__)
+__extension__ using int128_t = __int128;
+#else
+#error "128-bit integer support (__int128) is required to build the native solver"
+#endif
+
 inline void hash_combine(std::size_t& seed, std::size_t value) {
     seed ^= value + 0x9e3779b97f4a7c15ULL + (seed << 6U) + (seed >> 2U);
 }
 
-inline int64_t checked_int128_to_int64(__int128 value, const char* context) {
-    if (value < static_cast<__int128>(std::numeric_limits<int64_t>::min()) ||
-        value > static_cast<__int128>(std::numeric_limits<int64_t>::max())) {
+inline int64_t checked_int128_to_int64(int128_t value, const char* context) {
+    if (value < static_cast<int128_t>(std::numeric_limits<int64_t>::min()) ||
+        value > static_cast<int128_t>(std::numeric_limits<int64_t>::max())) {
         throw std::overflow_error(std::string("int64 overflow in ") + context);
     }
     return static_cast<int64_t>(value);
@@ -55,7 +61,7 @@ struct Rational {
     Rational() = default;
     explicit Rational(int64_t n) : num(n), den(1) {}
     // Callers cancel common factors before narrowing the result.
-    static Rational from_reduced(__int128 n, __int128 d) {
+    static Rational from_reduced(int128_t n, int128_t d) {
         if (d < 0) {
             n = -n;
             d = -d;
@@ -83,7 +89,7 @@ inline bool operator!=(const Rational& lhs, const Rational& rhs) {
 }
 
 inline bool operator<(const Rational& lhs, const Rational& rhs) {
-    return static_cast<__int128>(lhs.num) * rhs.den < static_cast<__int128>(rhs.num) * lhs.den;
+    return static_cast<int128_t>(lhs.num) * rhs.den < static_cast<int128_t>(rhs.num) * lhs.den;
 }
 
 struct RationalHash {
@@ -100,7 +106,7 @@ inline Rational mul_int(const Rational& r, int64_t k) {
         return Rational(0);
     }
     const int64_t g = std::gcd(magnitude(k), static_cast<uint64_t>(r.den));
-    return Rational::from_reduced(static_cast<__int128>(r.num) * (k / g), r.den / g);
+    return Rational::from_reduced(static_cast<int128_t>(r.num) * (k / g), r.den / g);
 }
 
 inline Rational div_int(const Rational& r, int64_t k) {
@@ -110,21 +116,21 @@ inline Rational div_int(const Rational& r, int64_t k) {
     if (r.num == 0) {
         return Rational(0);
     }
-    const __int128 g = std::gcd(magnitude(r.num), magnitude(k));
+    const int128_t g = std::gcd(magnitude(r.num), magnitude(k));
     return Rational::from_reduced(r.num / g, r.den * (k / g));
 }
 
 inline Rational add_rationals(const Rational& lhs, const Rational& rhs, int sign) {
     const int64_t g = std::gcd(lhs.den, rhs.den);
     const int64_t lhs_mul = rhs.den / g;
-    const __int128 n = static_cast<__int128>(lhs.num) * lhs_mul
-                     + sign * (static_cast<__int128>(rhs.num) * (lhs.den / g));
+    const int128_t n = static_cast<int128_t>(lhs.num) * lhs_mul
+                     + sign * (static_cast<int128_t>(rhs.num) * (lhs.den / g));
     if (n == 0) {
         return Rational(0);
     }
     // With coprime input fractions the only remaining common factor divides g.
     const int64_t cancel = std::gcd(static_cast<int64_t>(n % g), g);
-    return Rational::from_reduced(n / cancel, static_cast<__int128>(lhs.den / cancel) * lhs_mul);
+    return Rational::from_reduced(n / cancel, static_cast<int128_t>(lhs.den / cancel) * lhs_mul);
 }
 
 inline Rational operator+(const Rational& lhs, const Rational& rhs) {
@@ -1108,7 +1114,7 @@ inline Normal normalize_normal(int64_t nx, int64_t ny) {
     if (nx == 0 && ny == 0) {
         throw std::runtime_error("Normal (0,0) is invalid");
     }
-    __int128 divisor = std::gcd(magnitude(nx), magnitude(ny));
+    int128_t divisor = std::gcd(magnitude(nx), magnitude(ny));
     if (nx < 0 || (nx == 0 && ny < 0)) {
         divisor = -divisor;
     }
@@ -1190,7 +1196,7 @@ public:
                 coeff.a2 = a2;
                 coeff.b2 = b2;
                 coeff.det = checked_int128_to_int64(
-                    static_cast<__int128>(a1) * b2 - static_cast<__int128>(a2) * b1,
+                    static_cast<int128_t>(a1) * b2 - static_cast<int128_t>(a2) * b1,
                     "normal determinant");
                 coeff.valid = true;
                 pair_coeffs_[i][j] = coeff;

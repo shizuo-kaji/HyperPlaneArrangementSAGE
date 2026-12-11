@@ -192,7 +192,7 @@ def plot_arrangement(arrangement, field=None, *, xlim=None, ylim=None, observati
     """Draw a central planar arrangement or the t=1 chart of a three-dimensional cone."""
     import numpy as np
     from sage.misc.latex import latex
-    from .field_tools import coefficient_table, evaluate_terms, evaluate_planar_field_batch
+    from .field_tools import coefficient_table, evaluate_terms
     from .vector_field import VectorField
 
     if arrangement.n not in (2, 3):
@@ -236,7 +236,7 @@ def plot_arrangement(arrangement, field=None, *, xlim=None, ylim=None, observati
         if len(field) == 3:
             field = field.dehomogenize()
         x, y, points = grid(nx, ny)
-        velocities = evaluate_planar_field_batch(arrangement, field, points)
+        velocities = field.evaluate(points)
         vx, vy = velocities.T.reshape(2, *x.shape)
         speed = np.hypot(vx, vy)
         if quiver:

@@ -70,7 +70,7 @@ def test_empty_partial_matrix_and_rank_deficient_list():
     assert not report['certified'] and report['minor_height'] == 0
     assert reduced.scaled_minor_components() == [(A.S.ideal(0), 0)]
     with pytest.raises(ValueError, match='full rank'):
-        reduced.check_normalised_hilbert_burch()
+        reduced.check_normalized_hilbert_burch()
 
 
 @pytest.mark.parametrize('from_matrix', [False, True], ids=['arrangement', 'embedded_module'])
@@ -94,7 +94,9 @@ def test_same_minor_ideal_and_generator_degrees_different_spans(from_matrix):
     assert minus.generator_degrees() == plus.generator_degrees()
     assert minus.scaled_minor_ideal() == plus.scaled_minor_ideal() == A.S.ideal(X)**2
     for c, generates in [(minus, False), (plus, True)]:
-        report = c.unified_saito_diagnostic()
+        default_report = c.unified_saito_diagnostic()
+        assert 'actually_generates' not in default_report
+        report = c.unified_saito_diagnostic(verify=True)
         assert report['height'] == 4 and report['generates_by_minors'] is None
         assert report['actually_generates'] is generates
     assert minus.generation_defect()['vdim'] == 1
@@ -102,6 +104,6 @@ def test_same_minor_ideal_and_generator_degrees_different_spans(from_matrix):
         minus.nonfree_locus()
     assert plus.nonfree_locus() == minus.scaled_minor_components()
     assert plus.height_bound_diagnostic()['projective_dimension'] == 2
-    assert not plus.check_normalised_hilbert_burch()['syzygy_is_free']
+    assert not plus.check_normalized_hilbert_burch()['syzygy_is_free']
     partial = plus.syzygy_matrix().rows()[:2]
     assert not plus.partial_relation_certificate(partial)['certified']

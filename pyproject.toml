@@ -25,7 +25,8 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/shizuo-kaji/HyperplaneArrangement"
+Homepage = "https://github.com/shizuo-kaji/HyperPlaneArrangementSAGE"
+Demo = "https://shizuo-kaji.github.io/HyperPlaneArrangementSAGE/"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

@@ -19,7 +19,7 @@ def _global_polynomial_ring(S):
     if (not isinstance(S, (MPolynomialRing_base, PolynomialRing_generic))
             or not S.base_ring().is_field() or not S.base_ring().is_exact()):
         raise ValueError('expected a polynomial ring over an exact field')
-    # A local term order computes in a localisation, where e.g. 1+x is a unit.
+    # A local term order computes in a localization, where e.g. 1+x is a unit.
     if isinstance(S, PolynomialRing_generic) or not S.term_order().is_global():
         return PolynomialRing(S.base_ring(), S.ngens(), names=S.variable_names())
     return S
@@ -84,7 +84,7 @@ class _LogarithmicTarget:
                 # Use the same orders used for the divisor and membership, even
                 # if the caller later edits the arrangement's multiplicity list.
                 fixed = type(A)(A.mat, coordinate_ring=A.S, multiplicity=self.orders)
-                G = fixed.compute_multi_minimal_generators()
+                G = fixed.minimal_generators(weighted=True)
             return tuple(tuple(g) for g in G)
         f = self.divisor
         S = f.parent()

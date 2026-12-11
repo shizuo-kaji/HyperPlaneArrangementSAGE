@@ -74,7 +74,6 @@ def test_nonessential_and_empty_chamber_polynomials():
         empty = HyperplaneArrangement(matrix(QQ, 0, ambient_dim))
         assert empty.characteristic_polynomial() == t**ambient_dim
         assert empty.n_regions() == 1
-        assert empty.n_bounded_regions() == 1
         assert empty.poincare_polynomial() == 1
         assert empty.s_invariant() == 0
         assert list(empty.intersection_lattice()) == [()]
@@ -92,8 +91,8 @@ def test_minimum_seed_in_generic_arrangement_and_nonspanning_seed():
                                         [1, -1, 0, 0], [0, 0, 1, 0]]), multiplicity=[1, 2, 3, 4, 1])
     assert A.constructive_closure([0, 1, 2], k=3) == (0, 1, 2)
     assert A.minimal_constructive_subset(k=3) == (0, 1, 4)
-    assert A.localisation([0, 1]).multiplicity == [1, 2, 3, 4]
-    assert A.localisation([]).mat.dimensions() == (0, 4)
+    assert A.localization([0, 1]).multiplicity == [1, 2, 3, 4]
+    assert A.localization([]).mat.dimensions() == (0, 4)
 
 
 
@@ -104,6 +103,5 @@ def test_native_conversion_supports_geometric_queries():
     assert native.is_separating_hyperplane([1, 1], [-1, 1], H)
     assert not native.is_separating_hyperplane([1, 1], [1, -1], H)
     assert native.has_good_reduction(ZZ(3))
-    assert A.n_bounded_regions() == 0
     base = native.regions()[0]
     assert native.poset_of_regions(base, numbered_labels=False).bottom() == base

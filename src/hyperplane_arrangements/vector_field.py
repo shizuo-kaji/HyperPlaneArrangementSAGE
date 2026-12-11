@@ -1,10 +1,14 @@
+from operator import index
+
+import numpy as np
 from sage.structure.sage_object import SageObject
 from sage.modules.free_module_element import vector
 from sage.matrix.constructor import matrix
 from sage.rings.polynomial.polynomial_ring_constructor import PolynomialRing
 from sage.rings.rational_field import QQ
 from sage.all import diff
-from .utils import sk_expo, exponent_to_polynomial
+from .field_tools import coefficient_table, evaluate_affine_field, evaluate_terms
+from .utils import homogeneous_exponents, exponent_to_polynomial
 
 class VectorField(SageObject):
     """Polynomial components of a derivation. The Sage coefficient vector is `v`."""
@@ -83,6 +87,50 @@ class VectorField(SageObject):
         data = [sum(diff(diff(self.v[j], v[i]), v[i]) for i in range(n_spatial))
                 for j in range(len(self.v))]
         return VectorField(data, self.S)
+
+    def _evaluate_polynomial(self, polynomial, pts: np.ndarray) -> np.ndarray:
+        n_spatial = pts.shape[1]
+        if hasattr(polynomial, 'monomial_coefficients'):
+            return evaluate_terms(coefficient_table(polynomial, n_spatial), pts)
+        if hasattr(polynomial, 'subs'):
+            gens = self.S.gens()
+            chart = {gens[n_spatial]: 1} if len(gens) > n_spatial else {}
+            return np.asarray([float(polynomial.subs({**chart, **{gens[q]: pt[q] for q in range(n_spatial)}}))
+                               for pt in pts], dtype=float)
+        return np.full(len(pts), float(polynomial), dtype=float)
+
+    def evaluate(self, points) -> np.ndarray:
+        """Evaluate this vector field numerically at one point or an array of points."""
+        d = len(self)
+        pts = np.asarray(points, dtype=float)
+        if pts.ndim == 1 and not pts.size:
+            return np.zeros((0, d), dtype=float)
+        pts = np.atleast_2d(pts)
+        if pts.ndim != 2 or pts.shape[1] != d:
+            raise ValueError(f'expected points with {d} coordinates')
+        if not len(pts):
+            return np.zeros((0, d), dtype=float)
+        components = list(self)
+        if not all(hasattr(c, 'monomial_coefficients') for c in components):
+            gens = self.S.gens()
+            variables = gens[:d]
+            chart = gens[d] if len(gens) > d else None
+            return np.array([evaluate_affine_field(components, p, variables, chart) for p in pts], dtype=float)
+        return np.column_stack([self._evaluate_polynomial(c, pts) for c in components])
+
+    def vorticity(self, points) -> np.ndarray:
+        """Evaluate the planar scalar curl ``dv/dx - du/dy`` numerically at ``points``."""
+        if len(self) != 2:
+            raise NotImplementedError('scalar vorticity is planar only')
+        pts = np.asarray(points, dtype=float)
+        if pts.ndim == 1 and not pts.size:
+            return np.zeros(0, dtype=float)
+        pts = np.atleast_2d(pts)
+        if pts.ndim != 2 or pts.shape[1] != 2:
+            raise ValueError('expected points with 2 coordinates')
+        if not len(pts):
+            return np.zeros(0, dtype=float)
+        return self._evaluate_polynomial(self.curl(), pts)
 
     def to_derivative(self):
         """Encode the components as coefficients of formal derivative symbols."""
@@ -198,15 +246,16 @@ class VectorFieldModule(SageObject):
         field = self.gens[0].S.base_ring()
         return matrix(field, len(Sk_dic) * nn, len(self.gens), L)
 
-    def graded_component(self, deg):
+    def graded_component(self, degree):
         """Compute the graded component of target degree.
 
-        Each generator ``u`` of degree ``d <= deg`` is multiplied by every
-        monomial of degree ``deg - d``; the span of the results is then reduced
+        Each generator ``u`` of degree ``d <= degree`` is multiplied by every
+        monomial of degree ``degree - d``; the span of the results is then reduced
         to a basis.  Note that the degree must be read off each generator
         individually -- :meth:`degrees` returns the *sorted* degree sequence,
         which need not line up with the order of :attr:`gens`.
         """
+        degree = index(degree)
         if not self.gens:
             return VectorFieldModule([])
 
@@ -216,8 +265,8 @@ class VectorFieldModule(SageObject):
         result = []
         for u in self.gens:
             d = u.degree()
-            if 0 <= d <= deg:
-                monoms = [exponent_to_polynomial(L, v) for L in sk_expo(deg - d, len(v))]
+            if 0 <= d <= degree:
+                monoms = [exponent_to_polynomial(L, v) for L in homogeneous_exponents(degree - d, len(v))]
                 result.extend(m * u for m in monoms)
 
         mod = VectorFieldModule(result)
@@ -261,8 +310,8 @@ class VectorFieldModule(SageObject):
 
         The generators must all be homogeneous of the same degree ``k``: the
         target is indexed by the monomials of degree exactly ``k + 1``, so that
-        the result lines up with ``flatten_coefficients(sk_expo(k + 1, n))``.
-        This is the contract :meth:`~arrangement.HyperplaneArrangement.compute_basis_linear`
+        the result lines up with ``flatten_coefficients(homogeneous_exponents(k + 1, n))``.
+        This is the contract ``HyperplaneArrangement._minimal_generators_linear``
         relies on when it augments the two matrices.
         """
         if not self.gens:
@@ -276,7 +325,7 @@ class VectorFieldModule(SageObject):
                 'generators_by_degree() first'
             )
         k = degs.pop()
-        Sk1_list = sk_expo(k + 1, n)
+        Sk1_list = homogeneous_exponents(k + 1, n)
         Sk1_dic = {e: i for i, e in enumerate(Sk1_list)}
 
         L = {}

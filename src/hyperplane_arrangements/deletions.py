@@ -17,7 +17,7 @@ def deletion_survey(arrangement, indices=None, *, pairs=True, skip_free=True,
     - ``pairs`` -- if ``False``, stop after the single deletions.
     - ``skip_free`` -- if ``True`` (the default, matching the notebooks), do
       not expand the pairs under an ``H_i`` whose single deletion is free.
-    - ``extended`` -- also record, for each pair, the localisation
+    - ``extended`` -- also record, for each pair, the localization
       ``A_{ij}`` and the two iterated restrictions ``A_i^j`` and ``A_j^i``
       together with their multi-arrangement degrees.  This is markedly
       slower, so it is off by default.
@@ -67,13 +67,11 @@ def deletion_survey(arrangement, indices=None, *, pairs=True, skip_free=True,
                     A_ij = deletion.restriction(j - 1)
                     A_ji = arrangement.deletion([j]).restriction(i)
                     entry.update({
-                        'localisation_degrees': arrangement.localisation([i, j]).degrees(),
+                        'localization_degrees': arrangement.localization([i, j]).degrees(),
                         'restriction_ij_degrees': A_ij.degrees(),
                         'restriction_ji_degrees': A_ji.degrees(),
-                        'multi_restriction_ij_degrees':
-                            A_ij.compute_multi_minimal_generators().degrees(),
-                        'multi_restriction_ji_degrees':
-                            A_ji.compute_multi_minimal_generators().degrees(),
+                        'multi_restriction_ij_degrees': A_ij.degrees(weighted=True),
+                        'multi_restriction_ji_degrees': A_ji.degrees(weighted=True),
                     })
                 record['pairs'].append(entry)
 
@@ -102,9 +100,9 @@ def format_deletion_survey(records) -> str:
             out.append(
                 f"  {entry['class']}: del {entry['indices']} degrees {entry['degrees']}"
             )
-            if 'localisation_degrees' in entry:
+            if 'localization_degrees' in entry:
                 out.append(
-                    f"      localisation {entry['localisation_degrees']}"
+                    f"      localization {entry['localization_degrees']}"
                 )
                 out.append(
                     f"      restriction  A_i^j {entry['restriction_ij_degrees']}"

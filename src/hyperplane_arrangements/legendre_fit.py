@@ -85,8 +85,14 @@ class LocalLegendreField:
         return out
 
     def vorticity(self, points, *, cell=None):
+        """Evaluate scalar vorticity ``dv/dx - du/dy``."""
         return (self.evaluate(points, (1, 0), cell=cell)[:, 1]
                 - self.evaluate(points, (0, 1), cell=cell)[:, 0])
+
+    def divergence(self, points, *, cell=None):
+        """Evaluate divergence ``du/dx + dv/dy``."""
+        return (self.evaluate(points, (1, 0), cell=cell)[:, 0]
+                + self.evaluate(points, (0, 1), cell=cell)[:, 1])
 
     def _owners(self, points, cells):
         pts = np.atleast_2d(np.asarray(points, dtype=float))
@@ -112,7 +118,7 @@ class LocalLegendreField:
                 out[mask, q, c, q] = values
         return out.reshape(2 * len(pts), self.coefficients.size)
 
-    def vorticity_matrix(self, points, cells=None):
+    def curl_matrix(self, points, cells=None):
         """Planar curl ``d u_2/dx - d u_1/dy`` at the points, one row per point."""
         pts, owner = self._owners(points, cells)
         out = np.zeros((len(pts), *self.coefficients.shape))
@@ -120,6 +126,16 @@ class LocalLegendreField:
             mask = owner == c
             out[mask, c, 1] = self.basis_values(c, pts[mask], (1, 0))
             out[mask, c, 0] = -self.basis_values(c, pts[mask], (0, 1))
+        return out.reshape(len(pts), self.coefficients.size)
+
+    def divergence_matrix(self, points, cells=None):
+        """Divergence ``d u_1/dx + d u_2/dy`` at the points, one row per point."""
+        pts, owner = self._owners(points, cells)
+        out = np.zeros((len(pts), *self.coefficients.shape))
+        for c in np.unique(owner):
+            mask = owner == c
+            out[mask, c, 0] = self.basis_values(c, pts[mask], (1, 0))
+            out[mask, c, 1] = self.basis_values(c, pts[mask], (0, 1))
         return out.reshape(len(pts), self.coefficients.size)
 
     def normal_matrix(self, points, normals, cells=None):
@@ -267,15 +283,16 @@ def _divergence_kernel(basis, cells):
     return D.right_kernel_matrix()
 
 
-def exact_legendre_basis(complex_, degree, *, smoothness=0, divergence_free=False,
+def exact_legendre_basis(complex_, degree, *, smoothness=0, constraint=None,
                          method='syzygy', prec=256):
     """Orthonormal basis of the exact model space in local Legendre coordinates.
 
-    The space of ``complex_.basis(degree, method, smoothness)`` is computed over
-    the rationals, with zero divergence imposed on the assembled basis when
-    ``divergence_free`` is set.  Each exact field is rewritten in the scaled
-    Legendre coordinates of :class:`LocalLegendreField`, and the exact
-    coefficient rows are replaced by an orthonormal basis of their span
+    The space of ``complex_.basis(degree, method=method, smoothness=smoothness)``
+    is computed over the rationals, optionally restricted by ``constraint``
+    (such as ``'divergence-free'``, ``'curl-free'``, ``'harmonic'``, or a
+    callable).  Each exact field is rewritten in the scaled Legendre coordinates
+    of :class:`LocalLegendreField`, and the exact coefficient rows are replaced
+    by an orthonormal basis of their span
     (:func:`~hyperplane_arrangements.coefficient_model.orthonormal_rowspace`).
 
     Returns ``(Z, dimension)``.  The columns of ``Z`` are coefficient vectors in
@@ -292,7 +309,10 @@ def exact_legendre_basis(complex_, degree, *, smoothness=0, divergence_free=Fals
         raise ValueError('local Legendre coordinates require bounded planar polygons')
     powers = [(i, j) for i in range(degree + 1) for j in range(degree - i + 1)]
     width = len(complex_.cells) * 2 * len(powers)
-    basis = complex_.basis(degree, method=method, smoothness=smoothness)
+    if constraint in (None, 'tangential', 'divergence-free'):
+        basis = complex_.basis(degree, method=method, smoothness=smoothness)
+    else:
+        basis = complex_.basis(degree, method=method, smoothness=smoothness, constraint=constraint)
     if not basis:
         return np.zeros((width, 0)), 0
 
@@ -318,7 +338,7 @@ def exact_legendre_basis(complex_, degree, *, smoothness=0, divergence_free=Fals
                 coefficients.extend(legendre[i, j] for i, j in powers)
         rows.append(coefficients)
     M = matrix(QQ, rows)
-    if divergence_free:
+    if constraint == 'divergence-free':
         kernel = _divergence_kernel(basis, len(complex_.cells))
         if kernel.nrows() == 0:
             return np.zeros((width, 0)), 0

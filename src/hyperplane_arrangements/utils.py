@@ -52,34 +52,12 @@ def remove_duplicate_planes(mat):
     return mat.matrix_from_rows(indices), counts
 
 
-def create_generic_arrangement(n, k):
-    r"""Return a random generic arrangement in ``QQ^n`` with ``k`` planes."""
-    from sage.all import random_vector
-    n, k = index(n), index(k)
-    if n < 0 or k < 0 or (n <= 1 and k > n):
-        raise ValueError('no such generic central arrangement in this dimension')
-    E = coordinate_vectors(n) + [[1]*n]
-    while len(E) < k:
-        dependent = True
-        radius = k
-        while dependent:
-            dependent = False
-            rndvec = random_vector(ZZ, n, x=-radius, y=radius + 1)
-            radius += 1
-            for J in itertools.combinations(E, n - 1):
-                dp = (matrix(ZZ, J).stack(rndvec)).det()
-                if dp == 0:
-                    dependent = True
-                    break
-            if not dependent:
-                E.append(rndvec)
-    return E[:k]
+def homogeneous_exponents(degree, n_vars):
+    """
+    Enumerate all exponents of monomials of degree ``degree`` in ``n_vars`` variables.
+    """
+    return [tuple(i - 1 for i in e) for e in Compositions(degree + n_vars, length=n_vars)]
 
-def sk_expo(k, n):
-    """
-    Enumerate all exponents of monomials in S_k.
-    """
-    return [tuple(i - 1 for i in e) for e in Compositions(k + n, length=n)]
 
 def exponent_to_polynomial(Ls, v):
     """
@@ -99,8 +77,8 @@ def coef_map(k, S):
     K = S.base_ring()
     n = len(v)
 
-    Sk_list = sk_expo(k, n)
-    Sk1_list = sk_expo(k + 1, n)
+    Sk_list = homogeneous_exponents(k, n)
+    Sk1_list = homogeneous_exponents(k + 1, n)
     Sk1_dic = {ex: i for i, ex in enumerate(Sk1_list)}
 
     Mi = [{} for _ in range(n)]

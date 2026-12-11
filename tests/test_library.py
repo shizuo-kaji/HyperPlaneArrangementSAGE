@@ -138,7 +138,7 @@ def test_exceptional_coxeter_rejects_unknown_type():
 def test_paper_candidate_lists(factory, num_candidates, proper, height, generates):
     A, G = factory()
     assert len(G) == num_candidates
-    assert all(A.is_in_DA(g.v) for g in G)
+    assert all(A.is_logarithmic(g.v) for g in G)
 
     I = A.saito(G).scaled_minor_ideal()
     assert (not I.is_one()) is proper

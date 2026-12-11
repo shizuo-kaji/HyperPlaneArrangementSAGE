@@ -136,7 +136,7 @@ class PolynomialModel:
         m, d, dim = self.M.shape
         return (V @ self.M.reshape(m, d * dim)).reshape(len(V), d, dim)
 
-    def matrix(self, points):
+    def velocity_matrix(self, points):
         """Velocity design matrix with rows (point, component)."""
         values = self.values(points)
         return values.reshape(len(values) * self.d, self.dim)
