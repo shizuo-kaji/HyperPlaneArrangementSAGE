@@ -36,3 +36,11 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 .claude/settings.local.json
+
+# Local research notes, agent config, and OS metadata
+/research/
+/.claude/
+AGENTS.md
+agents.md
+HANDOFF.md
+desktop.ini
