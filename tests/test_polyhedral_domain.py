@@ -7,6 +7,11 @@ as a silently different notebook figure.
 """
 import numpy as np
 import pytest
+
+from conftest import require_sage
+
+require_sage()
+
 from sage.all import QQ
 
 from hyperplane_arrangements import ConvexPolyhedralDomain, InterpolationData
@@ -51,6 +56,9 @@ def test_triangle_dimensions_match_the_resolution(triangle):
     assert [triangle.dimension(k) for k in range(5)] == [0, 0, 3, 8, 15]
     for k in range(6):
         assert triangle.dimension(k, 'resolution') == triangle.dimension(k)
+    # cross_check also verifies exact tangency for both constructions.
+    for k in range(5):
+        assert triangle.cross_check(k)
 
 
 def test_boundary_matrix_has_the_stated_shape(triangle):
@@ -59,17 +67,20 @@ def test_boundary_matrix_has_the_stated_shape(triangle):
     assert triangle.boundary_matrix(4).dimensions() == (15, 30)
 
 
-def test_the_two_constructions_agree(triangle, tetrahedron):
-    """Facet restrictions and Jacobian syzygies describe the same space."""
-    for k in range(5):
-        assert triangle.cross_check(k)
+def test_tetrahedron_dimensions_and_syzygies(tetrahedron):
+    assert tetrahedron.dimension(2) == 6
+    assert tetrahedron.dimension(3) == 20
     for k in range(4):
         assert tetrahedron.cross_check(k)
 
 
-def test_tetrahedron_dimensions(tetrahedron):
-    assert tetrahedron.dimension(2) == 6
-    assert tetrahedron.dimension(3) == 20
+def test_interval_syzygies_and_differential_kernels():
+    interval = ConvexPolyhedralDomain.from_vertices(iter([(0,), (1,)]))
+    for k in range(5):
+        assert interval.cross_check(k)
+    line = ConvexPolyhedralDomain.whole_space(1)
+    assert len(line.basis(3, constraint='divergence-free', method='syzygy')) == 1
+    assert line.dimension(3, constraint='harmonic') == 2
 
 
 def test_whole_space_is_unconstrained():
@@ -98,17 +109,23 @@ def test_half_plane_and_slab_dimensions():
 # ---------------------------------------------------------------------------
 # tangency
 # ---------------------------------------------------------------------------
-def test_every_basis_field_is_exactly_tangential(triangle):
-    for k in range(2, 5):
-        for method in ('restriction', 'syzygy'):
-            for field in triangle.basis(k, method=method):
-                assert triangle.is_tangential(field)
-
-
-def test_leakage_of_a_basis_field_is_round_off(triangle):
+def test_exact_tangency_and_numerical_leakage(triangle):
     basis = triangle.basis(3)
+    for field in basis:
+        assert triangle.is_tangential(field)
+        assert triangle.tangency_defect(field) == 0.0
     leak = triangle.boundary_leakage(basis[0], samples_per_facet=40)
     assert leak.ndim == 1 and float(np.max(leak)) < 1e-12
+
+
+def test_evaluation_with_a_scalar_component_agrees_with_the_polynomial_path(unit_triangle):
+    # A Python scalar forces pointwise substitution. Both paths must set t = 1.
+    x, y = unit_triangle.x
+    f = x + 2*y + unit_triangle.x0
+    points = [(0, 0), (0.5, 0.25)]
+    expected = [[1, -2], [2, -2]]
+    for constant in (-2, x.parent()(-2)):
+        assert np.allclose(unit_triangle.evaluate([f, constant], points), expected)
 
 
 def test_domain_vorticity_and_divergence_evaluate_at_points(unit_triangle):
@@ -117,12 +134,12 @@ def test_domain_vorticity_and_divergence_evaluate_at_points(unit_triangle):
     points = np.array([[0.2, 0.3], [0.4, 0.1]])
     assert np.allclose(unit_triangle.divergence(field, points), 0.0)
     assert np.allclose(unit_triangle.vorticity(field, points), field.vorticity(points))
+    space = ConvexPolyhedralDomain.whole_space(3)
     with pytest.raises(NotImplementedError):
-        ConvexPolyhedralDomain.whole_space(3).vorticity(
-            ConvexPolyhedralDomain.whole_space(3).basis(0)[0], np.zeros((1, 3)))
+        space.vorticity(space.basis(0)[0], np.zeros((1, 3)))
 
 
-def test_tangency_defect_separates_a_fitted_field_from_an_unconstrained_one(triangle):
+def test_tangency_defect_separates_a_fitted_field_from_an_unconstrained_one(triangle, triangle_data):
     """A numerically fitted field needs a relative test, not exact divisibility.
 
     ``domain.fit`` returns coefficients over ``RDF``, so the remainder is a small
@@ -131,10 +148,7 @@ def test_tangency_defect_separates_a_fitted_field_from_an_unconstrained_one(tria
     before dividing -- polynomial remainder over ``RDF`` cancels leading terms
     in floating point and reports nonsense.
     """
-    q = QQ
-    data = InterpolationData(
-        [(-q(1) / 5, -q(1) / 5), (-q(1) / 2, -q(1) / 5), (-q(1) / 5, -q(1) / 2)],
-        [(1, q(1) / 2), (0, 1), (0, 0)])
+    data = triangle_data[:3]
     fitted = triangle.fit(data, 4).field
     assert not fitted[0].parent().base_ring().is_exact()
     assert triangle.tangency_defect(fitted) < 1e-9
@@ -144,11 +158,6 @@ def test_tangency_defect_separates_a_fitted_field_from_an_unconstrained_one(tria
     stray = free.fit(data, 4).field
     assert triangle.tangency_defect(stray) > 1e-3
     assert not triangle.is_tangential(stray)
-
-
-def test_tangency_defect_is_zero_on_the_model(triangle):
-    for field in triangle.basis(3):
-        assert triangle.tangency_defect(field) == 0.0
 
 
 def test_tangent_spaces_have_the_expected_rank(triangle):

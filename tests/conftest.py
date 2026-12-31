@@ -1,8 +1,8 @@
 """Shared pytest helpers.
 
-The pure-Python subsystems (``minimal_region``, ``minimal_region_nd``) are
-tested without Sage; the Sage cross-checks in the same files opt in through
-:func:`require_sage`.
+Sage-only modules call :func:`require_sage` before importing Sage or the
+corresponding package modules. In mixed modules call it inside each Sage
+comparison so the numerical and combinatorial tests run in standard Python.
 """
 import shutil
 
@@ -23,6 +23,8 @@ def require_sage():
     if shutil.which("Singular") is None:
         pytest.skip(
             "Singular is not on PATH; run the suite via "
-            "'PYTHONPATH=src sage --python -m pytest tests/'"
+            "'PYTHONPATH=src sage --python -m pytest tests/' or activate the "
+            "Sage conda environment before running Python",
+            allow_module_level=True,
         )
     pytest.importorskip("sage.all")

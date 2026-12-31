@@ -1,10 +1,31 @@
 """Exact interpolation certificates for the single-cell and patch constructions."""
 
+from math import nextafter
+
 import pytest
-from sage.all import AA, QQ
+
+from conftest import require_sage
+
+require_sage()
+
+from sage.all import AA, QQ, Polyhedron, prod, vector
 
 from hyperplane_arrangements import ConvexPolyhedralDomain, PolyhedralComplex
 from hyperplane_arrangements.piecewise import l_shape
+
+
+def _check_patch(X, data, bound, **options):
+    assert X.interpolation_degree_bound(data, **options) == bound
+    field = X.lagrange_interpolant(data, **options)
+    for c, cell in enumerate(X.cells):
+        assert cell.domain.is_tangential(field[c])
+        assert field[c].degree() <= bound
+        if options.get('divergence_free'):
+            assert field[c].divergence() == 0
+        for p, u in data:
+            if cell.polyhedron.contains(p):
+                assert cell.domain.evaluate_exact(field[c], p) == list(u)
+    return field
 
 
 def test_divergence_free_lift_on_tetrahedron():
@@ -20,24 +41,15 @@ def test_divergence_free_lift_on_tetrahedron():
         assert P.evaluate_exact(field, p) == list(u)
 
 
-@pytest.mark.parametrize('divergence_free, bound', [(False, 8), (True, 10)])
-def test_patch_field_on_both_sides_of_interface(divergence_free, bound):
+@pytest.mark.parametrize('divergence_free, local, bound', [
+    (False, False, 8), (True, False, 10), (False, True, 7), (True, True, 8),
+])
+def test_patch_field_on_both_sides_of_interface(divergence_free, local, bound):
     squares = [[(i, 0), (i+1, 0), (i+1, 1), (i, 1)] for i in range(3)]
     X = PolyhedralComplex(squares)
     q = QQ(1) / 2
     data = [((1, q), (1, 2)), ((2+q, 0), (2, 0))]
-    kwargs = dict(smoothness=1, divergence_free=divergence_free)
-    assert X.interpolation_degree_bound(data, **kwargs) == bound
-    field = X.lagrange_interpolant(data, **kwargs)
-
-    for c, cell in enumerate(X.cells):
-        assert cell.domain.is_tangential(field[c])
-        assert field[c].degree() <= bound
-        if divergence_free:
-            assert field[c].divergence() == 0
-        for p, u in data:
-            if cell.polyhedron.contains(p):
-                assert cell.domain.evaluate_exact(field[c], p) == list(u)
+    field = _check_patch(X, data, bound, smoothness=1, divergence_free=divergence_free, local=local)
     x = X.cells[0].domain.x[0]
     for c in (0, 1):
         for a, b in zip(field[c], field[c+1]):
@@ -107,3 +119,74 @@ def test_facet_connected_corner_needs_no_additional_factor():
     # reentrant corner, already covered by the one interface with the elbow.
     data = [((QQ(3) / 2, QQ(1) / 2), (1, 2))]
     assert X.interpolation_degree_bound(data, smoothness=3) == 3 + 4
+
+
+def test_grouped_potential_equals_sum_of_individual_three_dimensional_lifts():
+    P = ConvexPolyhedralDomain.whole_space(3)
+    data = [((i, i*i, 1), (i-1, 2, 3-i)) for i in range(5)]
+    x = vector(P.S, P.x)
+    axis = vector(QQ, [1, 2, 3])
+    projected = [axis.dot_product(vector(p)) for p, _ in data]
+    t = axis.dot_product(x)
+    expected = vector(P.S, [0, 0, 0])
+    for (p, u), a in zip(data, projected):
+        b = prod((t-c)/(a-c) for c in projected if c != a)**2
+        y = x - vector(p)
+        grad = vector([b.derivative(z) for z in x])
+        v = vector(u)
+        expected += b*v + (y.dot_product(grad)*v - v.dot_product(grad)*y)/2
+    field = P.lagrange_interpolant(data, direction=axis, divergence_free=True)
+    assert field.v == expected
+    assert field.divergence() == 0
+
+
+def test_local_projection_can_repeat_on_opposite_sides_of_an_unbounded_interface():
+    X = PolyhedralComplex([Polyhedron(ieqs=[[0, -1, 0]]), Polyhedron(ieqs=[[0, 1, 0]])])
+    data = [((-1, 1), (1, 2)), ((1, 1), (3, 4)), ((0, 2), (1, 4))]
+    # The two interior sites project to the same coordinate. Both belong to
+    # the neighbourhood of the interface site, which still has a distinct value.
+    with pytest.raises(ValueError, match='separate'):
+        X.lagrange_interpolant(data, direction=(0, 1))
+    with pytest.raises(ValueError, match='separate'):
+        X.lagrange_interpolant(data, direction=(1, 1), local=True)
+    opts = dict(divergence_free=True, smoothness=2, local=True)
+    assert X.interpolation_degree_bound(data, **opts) == 6
+    field = X.lagrange_interpolant(data, direction=(0, 1), **opts)
+    x = X.cells[0].domain.x[0]
+    for a, b in zip(field[0], field[1]):
+        assert (a-b) % x**3 == 0
+    for c, cell in enumerate(X.cells):
+        assert field[c].degree() == 6 and field[c].divergence() == 0
+        for p, u in [data[c], data[2]]:
+            assert cell.domain.evaluate_exact(field[c], p) == list(u)
+
+
+def test_corner_and_active_wall_cutoffs_may_differ_inside_one_patch():
+    X = PolyhedralComplex([[(0, 0), (1, 0), (1, 1), (0, 1)],
+                           [(1, 1), (2, 1), (2, 2), (1, 2)]])
+    q = QQ(1)/2
+    data = [((q, 1), (1, 0)), ((1, q), (0, 1)), ((1, 1), (0, 0)), ((1+q, 1+q), (1, 2))]
+    for local, bound in [(True, 12), (False, 15)]:
+        field = _check_patch(X, data, bound, local=local, smoothness=3, divergence_free=True)
+        x, y = X.cells[0].domain.x
+        for a, b in zip(field[0], field[1]):
+            jump = (a-b)(x+1, y+1, 1)
+            assert all(m.degree() >= 4 for m in jump.monomials())
+    with pytest.raises(ValueError, match='not compatible'):
+        X.lagrange_interpolant([((1, 1), (1, 0))], local=True)
+
+
+@pytest.mark.parametrize('local, bound', [(True, 12), (False, 14)])
+def test_vicinity_of_shared_facet_uses_same_exact_sites_for_bound_and_field(local, bound):
+    X = l_shape()
+    data = [((nextafter(1, 0), 0.5), (1, 1)), ((nextafter(1, 2), 0.5), (2, 1))]
+    opts = dict(local=local, smoothness=3, divergence_free=True)
+    assert X.interpolation_degree_bound(data, **opts) == bound
+    field = X.lagrange_interpolant(data, **opts)
+    for c, ((x, y), u) in enumerate(data):
+        p = (QQ(x.as_integer_ratio()), QQ(y.as_integer_ratio()))
+        assert field[c].degree() <= bound
+        assert X.cells[c].domain.evaluate_exact(field[c], p) == list(u)
+    for fn in (X.interpolation_degree_bound, X.lagrange_interpolant):
+        with pytest.raises(ValueError, match='distinct'):
+            fn(data + [data[0]], **opts)

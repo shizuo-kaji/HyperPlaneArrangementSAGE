@@ -1,13 +1,36 @@
-"""Single- and double-deletion survey regressions."""
-from sage.all import QQ, matrix
+"""Multiple deletions and single- and double-deletion surveys."""
 
-from hyperplane_arrangements import HyperplaneArrangement
+import pytest
+
+from conftest import require_sage
+
+require_sage()
+
+from hyperplane_arrangements import library
 from hyperplane_arrangements.deletions import deletion_survey, format_deletion_survey
 
 
-def test_deletion_survey_matches_a_hand_written_sweep():
+@pytest.mark.parametrize("factory,indices,planes,degrees", [
+    (library.ntf_dim4, [2, 4, 9], 7, [1, 2, 2, 2]),
+    (library.ntf_dim4_variant, [1, 2], 8, [1, 3, 3, 3, 3, 3, 3]),
+    (library.braid_extended_dim4, [0, 1], 10, [1, 3, 3, 4, 4]),
+    (library.braid_extended_dim4, [0, 7], 10, [1, 3, 4, 4, 4, 5]),
+    (library.braid_extended_dim4, [1, 9], 10, [1, 3, 4, 4, 4, 4]),
+])
+def test_multiple_deletions(factory, indices, planes, degrees):
+    deleted = factory().deletion(indices)
+    assert deleted.num_planes == planes
+    assert deleted.degrees() == degrees
+
+
+@pytest.fixture
+def survey_arrangement():
+    return library.boolean_plus_diagonal().addition([1, 1, 2])
+
+
+def test_deletion_survey_matches_a_hand_written_sweep(survey_arrangement):
     """The survey must reproduce exactly what the notebook loops computed."""
-    A = HyperplaneArrangement(matrix(QQ, [[1,0,0],[0,1,0],[0,0,1],[1,1,1],[1,1,2]]))
+    A = survey_arrangement
     records = deletion_survey(A)
     assert [r['index'] for r in records] == list(range(A.num_planes))
 
@@ -26,8 +49,8 @@ def test_deletion_survey_matches_a_hand_written_sweep():
                 assert entry['degrees'] == A.deletion(list(entry['indices'])).degrees()
 
 
-def test_deletion_survey_pairs_and_skip_free_flags():
-    A = HyperplaneArrangement(matrix(QQ, [[1,0,0],[0,1,0],[0,0,1],[1,1,1],[1,1,2]]))
+def test_deletion_survey_pairs_and_skip_free_flags(survey_arrangement):
+    A = survey_arrangement
     assert all(r['pairs'] == [] for r in deletion_survey(A, pairs=False))
     # with skip_free off, even a free single deletion gets its pairs expanded
     records = deletion_survey(A, [0], skip_free=False)
@@ -35,8 +58,8 @@ def test_deletion_survey_pairs_and_skip_free_flags():
     assert len(records[0]['pairs']) == A.num_planes - 1
 
 
-def test_deletion_survey_extended_fields():
-    A = HyperplaneArrangement(matrix(QQ, [[1,0,0],[0,1,0],[0,0,1],[1,1,1],[1,1,2]]))
+def test_deletion_survey_extended_fields(survey_arrangement):
+    A = survey_arrangement
     records = deletion_survey(A, [2], extended=True)
     entry = records[0]['pairs'][0]
     i, j = entry['indices']
@@ -46,7 +69,7 @@ def test_deletion_survey_extended_fields():
 
 
 def test_format_deletion_survey_is_text():
-    A = HyperplaneArrangement(matrix(QQ, [[1,0,0],[0,1,0],[0,0,1],[1,1,1]]))
+    A = library.boolean_plus_diagonal()
     text = format_deletion_survey(deletion_survey(A))
     assert 'Looking at 0-th plane' in text
     assert isinstance(text, str)

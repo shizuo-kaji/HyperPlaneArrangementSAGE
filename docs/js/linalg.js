@@ -251,6 +251,96 @@ export function leastSquares(A, b, m, n, rcond = 1e-12) {
   return { c, rank, sMax: S[0] || 0, sMin: r > 0 ? S[r - 1] : 0, U, S, V, scales };
 }
 
+// Minimum-norm SVD fit min ||c||_2 subject to min ||A c - b||_2 WITHOUT column rescaling.
+// Because A is expressed in an L^2-orthonormal reduced basis, ||c||_2^2 equals L^2 energy.
+// Returns { c0, rank, nullity, kernelBasis (n x nullity), rmse, residualNorm, sMax }.
+export function minNormFit(A, b, m, n, rcond = 1e-10) {
+  if (n === 0) {
+    let rss = 0;
+    for (let i = 0; i < m; i++) rss += b[i] * b[i];
+    return {
+      c0: new Float64Array(0),
+      rank: 0,
+      nullity: 0,
+      kernelBasis: new Float64Array(0),
+      rmse: m > 0 ? Math.sqrt(rss / m) : 0,
+      residualNorm: Math.sqrt(rss),
+      sMax: 0,
+    };
+  }
+  if (m === 0) {
+    const I = new Float64Array(n * n);
+    for (let i = 0; i < n; i++) I[i * n + i] = 1.0;
+    return {
+      c0: new Float64Array(n),
+      rank: 0,
+      nullity: n,
+      kernelBasis: I,
+      rmse: 0,
+      residualNorm: 0,
+      sMax: 0,
+    };
+  }
+
+  const { U, S, V } = svd(A, m, n);
+  const r = S.length; // min(m, n)
+  const sMax = S[0] || 0;
+  const tol = Math.max(m, n) * rcond * (sMax || 1.0);
+  let rank = 0;
+  const utb = new Float64Array(r);
+  for (let k = 0; k < r; k++) {
+    if (S[k] > tol) {
+      rank++;
+      let dot = 0;
+      for (let i = 0; i < m; i++) dot += U[i * r + k] * b[i];
+      utb[k] = dot / S[k];
+    }
+  }
+  const c0 = new Float64Array(n);
+  for (let j = 0; j < n; j++) {
+    let acc = 0;
+    for (let k = 0; k < r; k++) acc += V[j * r + k] * utb[k];
+    c0[j] = acc;
+  }
+
+  let rss = 0;
+  for (let i = 0; i < m; i++) {
+    let pred = 0;
+    for (let j = 0; j < n; j++) pred += A[i * n + j] * c0[j];
+    const d = pred - b[i];
+    rss += d * d;
+  }
+  const residualNorm = Math.sqrt(rss);
+  const rmse = Math.sqrt(rss / m);
+  const nullity = n - rank;
+
+  let kernelBasis = new Float64Array(0);
+  if (nullity > 0) {
+    const ns = nullspace(A, m, n, rcond);
+    kernelBasis = ns.Z;
+    const cols = ns.dim;
+    // If rank agrees with nullspace dim, orient each column deterministically.
+    for (let col = 0; col < cols; col++) {
+      let bestAbs = -1;
+      let sign = 1;
+      for (let row = 0; row < n; row++) {
+        const val = kernelBasis[row * cols + col];
+        const av = Math.abs(val);
+        if (av > bestAbs) {
+          bestAbs = av;
+          sign = val < 0 ? -1 : 1;
+        }
+      }
+      if (sign < 0) {
+        for (let row = 0; row < n; row++) kernelBasis[row * cols + col] *= -1;
+      }
+    }
+    return { c0, rank: n - cols, nullity: cols, kernelBasis, rmse, residualNorm, sMax };
+  }
+
+  return { c0, rank, nullity: 0, kernelBasis, rmse, residualNorm, sMax };
+}
+
 // Matrix multiply C (m x k) = A (m x n) * B (n x k)
 export function matMul(A, B, m, n, k) {
   const C = new Float64Array(m * k);

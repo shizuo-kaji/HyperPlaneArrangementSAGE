@@ -1,32 +1,20 @@
 import pytest
+
+from conftest import require_sage
+
+require_sage()
+
 from sage.all import matrix, QQ, ZZ
-from hyperplane_arrangements.arrangement import HyperplaneArrangement
+from hyperplane_arrangements import HyperplaneArrangement, library
 
-def test_characteristic_polynomial():
-    # Braid arrangement A_3 in R^3: t^3 - 4t^2 + 6t - 3
-    # Hyperplanes: x_1=0, x_2=0, x_3=0, x_1+x_2+x_3=0 (generic actually, so boolean + 1 generic)
-    mat = matrix(QQ, [[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1]])
-    A = HyperplaneArrangement(mat)
+
+def test_characteristic_polynomials_of_four_planes_and_one_line():
+    A = library.boolean_plus_diagonal()
     poly = A.characteristic_polynomial()
-    
-    assert poly.degree() == 3
     t = poly.parent().gen()
-    expected = t**3 - 4*t**2 + 6*t - 3
-    assert poly == expected
-
-    # Empty arrangement in R^3
-    mat_empty = matrix(QQ, 0, 3)
-    A_empty = HyperplaneArrangement(mat_empty)
-    poly_empty = A_empty.characteristic_polynomial()
-    expected_empty = t**3
-    assert poly_empty == expected_empty
-    
-    # 1 plane in R^2: t^2 - t
-    mat_1 = matrix(QQ, [[1, 0]])
-    A_1 = HyperplaneArrangement(mat_1)
-    poly_1 = A_1.characteristic_polynomial()
-    expected_1 = t**2 - t
-    assert poly_1 == expected_1
+    assert poly.degree() == 3
+    assert poly == t**3 - 4*t**2 + 6*t - 3
+    assert HyperplaneArrangement([[1, 0]]).characteristic_polynomial() == t**2 - t
 
 
 def test_flats_and_covers_use_original_rows_over_the_coefficient_field():
@@ -60,8 +48,6 @@ def test_flats_and_covers_use_original_rows_over_the_coefficient_field():
 
 
 def test_nonessential_and_empty_chamber_polynomials():
-    from hyperplane_arrangements import library
-
     # A_3 in dimension four has a one-dimensional lineality space.
     A = library.braid(4)
     chi = A.characteristic_polynomial()
@@ -77,23 +63,6 @@ def test_nonessential_and_empty_chamber_polynomials():
         assert empty.poincare_polynomial() == 1
         assert empty.s_invariant() == 0
         assert list(empty.intersection_lattice()) == [()]
-
-
-def test_minimum_seed_in_generic_arrangement_and_nonspanning_seed():
-    generic = HyperplaneArrangement(matrix(QQ, [[1, i, i*i, i**3] for i in range(10)]))
-    assert generic.minimal_constructive_subset(k=2) == tuple(range(10))
-    with pytest.raises(ValueError):
-        generic.minimal_constructive_subset(k=2, max_size=9)
-
-    # Three coplanar normals cannot trigger a rank-three closure, even though
-    # Sage's unrestricted k-closure would complete their rank-two flat.
-    A = HyperplaneArrangement(matrix(QQ, [[1, 0, 0, 0], [0, 1, 0, 0], [1, 1, 0, 0],
-                                        [1, -1, 0, 0], [0, 0, 1, 0]]), multiplicity=[1, 2, 3, 4, 1])
-    assert A.constructive_closure([0, 1, 2], k=3) == (0, 1, 2)
-    assert A.minimal_constructive_subset(k=3) == (0, 1, 4)
-    assert A.localization([0, 1]).multiplicity == [1, 2, 3, 4]
-    assert A.localization([]).mat.dimensions() == (0, 4)
-
 
 
 def test_native_conversion_supports_geometric_queries():

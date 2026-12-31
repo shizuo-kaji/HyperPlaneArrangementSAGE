@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=65", "wheel"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -11,7 +11,8 @@ authors = [
     {name = "Junyan Chu"},
     {name = "Shizuo Kaji"},
 ]
-license = {text = "MIT"}
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 # SageMath itself is not installable from PyPI: install this package into an
 # existing Sage environment with ``sage -pip install -e .``.  numpy, scipy and
@@ -20,9 +21,11 @@ dependencies = []
 keywords = ["sage", "arrangements", "vector-fields", "logarithmic-derivations"]
 classifiers = [
     "Programming Language :: Python :: 3",
-    "License :: OSI Approved :: MIT License",
     "Topic :: Scientific/Engineering :: Mathematics",
 ]
+
+[project.optional-dependencies]
+docs = ["sphinx>=7"]
 
 [project.urls]
 Homepage = "https://github.com/shizuo-kaji/HyperPlaneArrangementSAGE"

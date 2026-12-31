@@ -1,18 +1,25 @@
 import numpy as np
 import pytest
-from sage.all import QQ, matrix
 
-from hyperplane_arrangements import ConvexPolyhedralDomain, PolynomialModel
+from conftest import require_sage
+
+from hyperplane_arrangements import PolynomialModel
 from hyperplane_arrangements.coefficient_model import least_squares, orthonormal_rowspace
 from hyperplane_arrangements.field_tools import coefficient_table, evaluate_terms
 
 
 @pytest.fixture(scope='module')
 def square():
+    require_sage()
+    from hyperplane_arrangements import ConvexPolyhedralDomain
+
     return ConvexPolyhedralDomain.from_vertices([(0, 0), (1, 0), (1, 1), (0, 1)])
 
 
 def test_orthonormal_rowspace_of_badly_scaled_rows():
+    require_sage()
+    from sage.all import QQ, matrix
+
     M = matrix(QQ, [[1, 2, 3, 4], [10**12, 2 * 10**12, 3 * 10**12, 4 * 10**12 + 1],
                     [0, 1, QQ(1) / 10**9, 0]])
     Z = orthonormal_rowspace(M)
@@ -22,7 +29,7 @@ def test_orthonormal_rowspace_of_badly_scaled_rows():
     kernel = np.array([float(c) for c in M.right_kernel_matrix().row(0)])
     assert np.max(np.abs(kernel @ Z)) < 1e-9 * np.linalg.norm(kernel)
     assert orthonormal_rowspace(matrix(QQ, 0, 4)).shape == (4, 0)
-    with pytest.raises(Exception):
+    with pytest.raises(ValueError):
         orthonormal_rowspace(matrix(QQ, [[1, 2], [2, 4]]))
 
 
@@ -41,15 +48,35 @@ def test_model_matches_exact_evaluation(square):
     model = PolynomialModel(basis, 2)
     points = np.random.default_rng(1).uniform(0, 1, size=(7, 2))
     assert model.dim == len(basis) == square.dimension(4)
+    velocities = model.velocity_matrix(points)
+    curls = model.curl_matrix(points)
+    divergences = model.divergence_matrix(points)
     for j, field in enumerate(basis):
-        assert np.allclose(model.velocity_matrix(points)[:, j], square.evaluate(field, points).ravel())
+        assert np.allclose(velocities[:, j], square.evaluate(field, points).ravel())
         curl = evaluate_terms(coefficient_table(field.curl(), 2), points)
-        assert np.allclose(model.curl_matrix(points)[:, j], curl)
+        assert np.allclose(curls[:, j], curl)
         divergence = evaluate_terms(coefficient_table(field.divergence(), 2), points)
-        assert np.allclose(model.divergence_matrix(points)[:, j], divergence)
+        assert np.allclose(divergences[:, j], divergence)
     coefficients = np.arange(1.0, model.dim + 1)
     assert np.allclose(model.velocity(coefficients)(points).ravel(),
-                       model.velocity_matrix(points) @ coefficients)
+                       velocities @ coefficients)
+
+
+@pytest.mark.parametrize('orthonormal', [False, True])
+def test_univariate_spatial_ring(orthonormal):
+    require_sage()
+    from sage.all import QQ, PolynomialRing
+    from hyperplane_arrangements import VectorField
+
+    ring = PolynomialRing(QQ, 's')
+    basis = [VectorField([ring.gen()**2], ring)]
+    model = PolynomialModel(basis, 1, orthonormal=orthonormal)
+    points = [[-2], [0], [3]]
+    # An orthonormal basis is only determined up to sign in dimension one.
+    sign = model.velocity_matrix([[1]])[0, 0]
+    assert abs(sign) == pytest.approx(1)
+    assert np.allclose(model.velocity_matrix(points)[:, 0], sign * np.array([4, 0, 9]))
+    assert np.allclose(model.divergence_matrix(points)[:, 0], sign * np.array([-4, 0, 6]))
 
 
 def test_orthonormal_model_spans_the_same_tangential_space(square):
@@ -68,6 +95,9 @@ def test_orthonormal_model_spans_the_same_tangential_space(square):
 
 
 def test_spatial_and_empty_models():
+    require_sage()
+    from hyperplane_arrangements import ConvexPolyhedralDomain
+
     cube = ConvexPolyhedralDomain.from_vertices(
         [(a, b, c) for a in (0, 1) for b in (0, 1) for c in (0, 1)])
     model = PolynomialModel(cube.basis(3, method='syzygy'), 3, orthonormal=True)

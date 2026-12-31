@@ -1,6 +1,5 @@
 """Planar chamber counts, constructive generators, and solver interchange."""
 from fractions import Fraction
-from pathlib import Path
 
 import pytest
 
@@ -66,6 +65,23 @@ def test_is_quasi_saturated():
     assert mr.is_quasi_saturated(qs.normals, qs.offsets_by_dir)
     sat = _full([(1, 0), (0, 1), (1, 1), (1, -1)], [3, 3, 1, 1])  # saturated, odd counts
     assert not mr.is_quasi_saturated(sat.normals, sat.offsets_by_dir)
+
+
+def test_quasi_saturation_counts_geometric_lines_in_each_direction():
+    # The same four vertical lines are split between two input rows.
+    # x=1 is repeated, and the last direction carries no lines.
+    normals = [(1, 0), (-2, 0), (0, 1), (1, 1), (1, -1), (1, 2)]
+    offsets = [(-2, -1, 1), (0, -2), (-2, -1, 0, 1), (0,), (0,), ()]
+    assert mr.is_quasi_saturated(normals, offsets)
+
+
+def test_saturated_directions_include_each_nonempty_parallel_row():
+    # Both x=0 and x=1 are needed to cover the two crossings with y=0.
+    normals = [(1, 0), (-2, 0), (0, 1), (3, 0)]
+    offsets = [(0,), (-2,), (0,), ()]
+    assert mr.saturated_directions(normals, offsets) == [0, 1, 2]
+    # An extra crossing off the two vertical lines rules out both rows.
+    assert mr.saturated_directions(normals + [(1, 1)], offsets + [(2,)]) == []
 
 
 def test_saturated_directions_P1_P2():
@@ -150,19 +166,34 @@ def test_generators_with_many_mandatory_lines():
     assert 1 in gens[0] and mr.constructive_closure(normals, lines, gens) == lines
 
 
-def test_solve_minimal_matches_python_and_cpp_solvers():
+def _require_cpp_solver():
+    """Skip only an absent compiler. A broken build or solve must fail."""
+    try:
+        return mr.ensure_cpp_solver()
+    except RuntimeError as exc:
+        if not str(exc).startswith("No C++17 compiler found"):
+            raise
+        pytest.skip(str(exc))
+
+
+def _witnesses(sol):
+    return {(c.offsets_by_dir, c.seed_points) for c in (sol, *sol.alternatives)}
+
+
+def _results(solutions):
+    return {k: (sol.regions, _witnesses(sol)) for k, sol in solutions.items()}
+
+
+@pytest.mark.parametrize("backend", ["python", "cpp"])
+def test_solve_minimal_matches_default_and_three_direction_formula(backend):
+    if backend == "cpp":
+        _require_cpp_solver()
     normals = [(1, 0), (0, 1), (1, 1)]
     counts = (2, 2, 2)
-    sol = mr.solve_minimal(normals, counts)
+    sol = mr.solve_minimal(normals, counts, backend=backend)
     assert sol.regions == bounds.minchamber_n3(counts)
+    assert mr.solve_minimal(normals, counts).regions == sol.regions
     assert mr.solve_minimal(normals, [0, 0, 0]).regions == 1
-    py_sol = mr.solve_minimal(normals, counts, backend="python")
-    assert py_sol.regions == sol.regions
-    try:
-        cpp_sol = mr.solve_minimal(normals, counts, backend="cpp")
-    except RuntimeError as exc:
-        pytest.skip(f"native C++ solver unavailable on this platform: {exc}")
-    assert cpp_sol.regions == sol.regions
 
 
 def test_alternative_minimizers_survive_json_roundtrip(tmp_path):
@@ -176,7 +207,7 @@ def test_alternative_minimizers_survive_json_roundtrip(tmp_path):
     primary = mr.SolutionConfig(sol.offsets_by_dir, sol.seed_points, sol.generators_by_dir)
     redundant = replace(sol, alternatives=(primary, translated, translated))
     chamber_io.write_json(path, {(1, 1): redundant})
-    raw, = json.loads(path.read_text())["results"]
+    raw, = json.loads(path.read_text(encoding="utf-8"))["results"]
     assert set(raw) == {"counts", "regions", "offsets_by_dir", "seed_points",
                         "generators_by_dir", "alternatives"}
     assert len(raw["alternatives"]) == 1
@@ -194,20 +225,18 @@ def test_planar_measurements_accept_native_sage_rationals():
     assert geometry.chamber_count(normals, offsets) == 6
 
 
-def test_native_and_python_solvers_match_three_direction_formula(tmp_path):
-    import json
-    import subprocess
-
-    try:
-        binary = mr.ensure_cpp_solver()
-    except RuntimeError as exc:
-        pytest.skip(f"native solver unavailable: {exc}")
-
+@pytest.fixture(scope="module")
+def three_direction_solutions():
     normals = [(1, 2), (2, 1), (3, 3)]
     counts = (2, 3, 2)
     python = mr.GreedyCutAllSolver(
         normals, counts, backend="python", return_all_minimal=True
     ).solve_all()
+    return normals, counts, python
+
+
+def test_python_solver_matches_exhaustive_three_direction_count(three_direction_solutions):
+    _, counts, python = three_direction_solutions
     # Independent exhaustive offset enumeration under translation of the
     # first two classes. The third class remains completely free on the pool.
     from itertools import combinations
@@ -219,18 +248,19 @@ def test_native_and_python_solvers_match_three_direction_formula(tmp_path):
                      for w in combinations(pool, 2))
     assert exhaustive == python[counts].regions == bounds.minchamber_n3(counts)
 
-    def witness_set(sol):
-        return {(c.offsets_by_dir, c.seed_points) for c in (sol, *sol.alternatives)}
 
+def test_native_witnesses_and_checkpoints_match_python(three_direction_solutions, tmp_path):
+    import json
+    import subprocess
+
+    binary = _require_cpp_solver()
+    normals, counts, python = three_direction_solutions
     for threads, dedup in ((1, 'exact'), (2, 'exact'), (2, 'hash')):
         result = mr.GreedyCutAllSolver(
             normals, counts, backend="cpp", threads=threads, dedup=dedup,
             split_depth=2, return_all_minimal=True, solver_path=binary
         ).solve_all()
-        assert {k: s.regions for k, s in result.items()} == {k: s.regions for k, s in python.items()}
-        assert {k: witness_set(s) for k, s in result.items()} == {
-            k: witness_set(s) for k, s in python.items()
-        }
+        assert _results(result) == _results(python)
         assert all(geometry.chamber_count(s.normals, s.offsets_by_dir) == s.regions
                    for s in result.values())
     # A positional output path receives finalized records as the search runs.
@@ -238,14 +268,15 @@ def test_native_and_python_solvers_match_three_direction_formula(tmp_path):
     # select another primary witness from the same set of tied configurations.
     input_path = tmp_path / "input.json"
     input_path.write_text(json.dumps(dict(normals=normals, max_counts=counts, threads=2,
-                                         split_depth=2, dedup="exact", return_all_minimal=True)))
+                                         split_depth=2, dedup="exact", return_all_minimal=True)),
+                          encoding="utf-8")
     checkpoint, final = tmp_path / "checkpoint.json", tmp_path / "stdout.json"
     subprocess.run([str(binary), str(input_path), str(checkpoint)], check=True)
     final.write_bytes(subprocess.check_output([str(binary), str(input_path)]))
 
     def wire_records(path):
         records = {}
-        for row in json.loads(path.read_text())["results"]:
+        for row in json.loads(path.read_text(encoding="utf-8"))["results"]:
             configs = [row, *row.get("alternatives", ())]
             witnesses = {(tuple(map(tuple, c["offsets_by_dir"])), tuple(map(tuple, c["seed_points"])))
                          for c in configs}
@@ -266,19 +297,28 @@ def test_native_and_python_solvers_match_three_direction_formula(tmp_path):
                               backend="cpp", threads=2, solver_path=binary).solve_all()
 
 
+def test_native_and_python_choose_the_same_seed_when_corner_is_blocked():
+    binary = _require_cpp_solver()
+    # x-y=0 blocks the first corner (-1,-1). Traversing the shell in a
+    # different order changes even the number of tied witnesses.
+    normals = [(1, -1), (1, 2), (2, 1)]
+    counts = (2, 3, 3)
+
+    def witnesses(backend):
+        sol = mr.solve_minimal(normals, counts, backend=backend, threads=1,
+                               return_all_minimal=True, dedup="exact", solver_path=binary)
+        assert sol.regions == bounds.minchamber_n3(counts)
+        return _witnesses(sol)
+
+    assert witnesses("cpp") == witnesses("python")
+
+
 def test_python_multiprocess_matches_single_process():
     normals = [(1, 0), (0, 1), (1, 1), (1, -1)]
     counts = (3, 3, 2, 1)
     single = mr.GreedyCutAllSolver(normals, counts, backend="python", threads=1, return_all_minimal=True).solve_all()
     multi = mr.GreedyCutAllSolver(normals, counts, backend="python", threads=2, return_all_minimal=True).solve_all()
-    assert {k: s.regions for k, s in single.items()} == {k: s.regions for k, s in multi.items()}
-    assert {
-        k: {(c.offsets_by_dir, c.seed_points) for c in (s, *s.alternatives)}
-        for k, s in single.items()
-    } == {
-        k: {(c.offsets_by_dir, c.seed_points) for c in (s, *s.alternatives)}
-        for k, s in multi.items()
-    }
+    assert _results(single) == _results(multi)
 
 
 def test_auto_backend_selection_and_fallback(monkeypatch, tmp_path):

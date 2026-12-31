@@ -5,15 +5,28 @@ The L-shaped counts are the ones stated in the paper: local dimensions
 """
 import numpy as np
 import pytest
-from sage.all import QQ
 
-from hyperplane_arrangements import (PolyhedralComplex, irregular_annulus, l_shape,
-                                     plus_shape, square_annulus)
+from conftest import require_sage
+
+require_sage()
+
+from sage.all import Polyhedron, QQ, RDF, infinity, matrix
+
+from hyperplane_arrangements import (PiecewiseField, PolyhedralComplex, VectorField,
+                                     irregular_annulus, l_shape, plus_shape, square_annulus)
 
 
 @pytest.fixture(scope="module")
 def L():
     return l_shape()
+
+
+@pytest.fixture(scope="module")
+def rectangle():
+    return PolyhedralComplex([
+        [(0, 0), (1, 0), (1, 1), (0, 1)],
+        [(1, 0), (2, 0), (2, 1), (1, 1)],
+    ])
 
 
 @pytest.fixture(scope="module")
@@ -29,7 +42,7 @@ def irregular():
 # ---------------------------------------------------------------------------
 # the decomposition
 # ---------------------------------------------------------------------------
-def test_exterior_facets_are_detected(L):
+def test_exterior_facets_and_shared_faces(L):
     """A facet is interior exactly when another cell meets it in a facet."""
     assert [len(cell.exterior) for cell in L.cells] == [2, 3, 3]
     assert len(L.exterior_facets()) == 8
@@ -39,10 +52,7 @@ def test_exterior_facets_are_detected(L):
     lines = {tuple(L.cells[c].facets.row(i)) for c, i in L.exterior_facets()}
     assert len(lines) == 6
     assert (1, 0, -1) in lines
-
-
-def test_shared_faces_include_the_vertex(L):
-    """Cells 1 and 2 meet only at ``(1, 1)``; that condition is still imposed."""
+    # The corner contact also contributes matching conditions.
     dims = sorted(face.dim() for _, _, face in L.interior_faces())
     assert dims == [0, 1, 1]
 
@@ -58,6 +68,49 @@ def test_local_dimensions_and_gluing_rank(L):
     assert L.cross_check(degree=3, smoothness=1)
 
 
+def test_matching_kernel_coordinates_and_bad_reduction(irregular):
+    from hyperplane_arrangements._piecewise_linear import matching_kernel, matching_nullity
+
+    G = irregular.gluing_matrix(4, smoothness=1)
+    sparse = irregular.gluing_matrix(4, smoothness=1, sparse=True)
+    assert sparse.is_sparse() and sparse == G
+    expected = G.right_kernel().matrix()
+    for A in (G, sparse):
+        rows = [[row.get(j, 0) for j in range(A.ncols())] for row in matching_kernel(A)]
+        assert matrix(QQ, rows) == expected
+        assert matching_nullity(A) == expected.nrows()
+    # Modular rank may drop, or a denominator may vanish. Neither outcome
+    # can justify a positive nullity over the rationals.
+    for value in (QQ(1)/65521, QQ(65521), QQ(0)):
+        B = matrix.identity(QQ, 64)
+        B[0, 0] = QQ(1)/2**100
+        B[1, 1] = value
+        assert matching_nullity(B) == int(not value)
+
+
+def test_dimension_reuses_built_in_models_but_not_mutable_operators(monkeypatch):
+    X = l_shape()
+    calls = []
+    original = X._glue
+
+    def count(*args, **kwargs):
+        calls.append(None)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(X, '_glue', count)
+    assert len(X.basis(3)) == X.dimension(3) == 18
+    assert X.dimension(3, smoothness=1) == X.dimension(3, smoothness=1) == 8
+    assert len(calls) == 2
+    scale = 0
+
+    def operator(g):
+        return scale * g.divergence()
+
+    assert X.dimension(3, constraint=operator) == 18
+    scale = 1
+    assert X.dimension(3, constraint=operator) == 1
+
+
 def test_local_spaces_have_the_shape_the_paper_states(L):
     """``(x a_1, y b_1)``, ``((x-2) a_2, y(y-1) b_2)``, ``(x(x-1) a_3, (y-2) b_3)``."""
     x, y = L.cells[0].domain.x
@@ -71,24 +124,22 @@ def test_local_spaces_have_the_shape_the_paper_states(L):
 # ---------------------------------------------------------------------------
 # continuity
 # ---------------------------------------------------------------------------
-def test_basis_elements_are_continuous_across_interfaces(L):
-    for field in L.basis(3):
-        assert field.interface_mismatch(samples_per_face=25) < 1e-9
-
-
-def test_basis_elements_are_tangent_to_the_exterior_boundary(L):
-    for field in L.basis(3):
-        leak = field.boundary_leakage(samples_per_facet=25)
-        assert float(np.max(leak)) < 1e-9
-
-
-def test_evaluation_does_not_depend_on_the_cell(L):
-    """A point on a shared edge is reached from either side with the same value."""
-    field = L.basis(3)[0]
-    on_interface = (1.0, 0.5)
-    left = L.cells[0].domain._evaluate_float(field.fields[0], on_interface)
-    right = L.cells[1].domain._evaluate_float(field.fields[1], on_interface)
-    assert np.allclose(left, right, atol=1e-9)
+@pytest.mark.parametrize('method, smoothness', [('restriction', 0), ('global-syzygy', 1)])
+def test_piecewise_basis_respects_walls_and_interfaces(L, method, smoothness):
+    model = L.basis(3, method=method, smoothness=smoothness)
+    assert len(model) == L.dimension(3, smoothness=smoothness)
+    midpoint = (1, QQ(1) / 2)
+    traces = []
+    for field in model:
+        assert all(cell.domain.is_tangential(field[c]) for c, cell in enumerate(L.cells))
+        assert np.max(field.boundary_leakage(samples_per_facet=25, seed=1)) < 1e-9
+        jumps = field.smoothness_profile(smoothness, samples_per_face=25, seed=2)
+        assert len(jumps) == smoothness + 1 and max(jumps) < 1e-9
+        left = L.cells[0].domain.evaluate_exact(field[0], midpoint)
+        right = L.cells[1].domain.evaluate_exact(field[1], midpoint)
+        assert left == right
+        traces.extend(left)
+    assert any(traces)
 
 
 # ---------------------------------------------------------------------------
@@ -134,14 +185,17 @@ def test_fit_recovers_an_element_of_the_model(L):
     assert L.project_to_tangent_space((0, QQ(1)/2), (3.0, 4.0)) == pytest.approx([0.0, 4.0])
 
 
-def test_fit_rejects_an_observation_outside_the_domain(L):
-    with pytest.raises(ValueError, match='outside the domain'):
-        L.fit([((1.5, 1.5), (0.0, 0.0))], 3)
-
-
-def test_cell_containing_returns_none_in_the_reentrant_corner(L):
-    assert L.cell_containing((1.5, 1.5)) is None
+def test_fit_respects_the_reentrant_corner(L):
+    outside = (1.5, 1.5)
     assert L.cell_containing((0.5, 0.5)) == 0
+    assert L.cell_containing(outside) is None
+    with pytest.raises(ValueError, match='outside the domain'):
+        L.fit([(outside, (0.0, 0.0))], 3)
+
+
+def test_global_syzygy_fit_at_a_shared_vertex(L):
+    report = L.fit([((1, 1), (0, 0))], 3, method='global-syzygy', smoothness=1)
+    assert report.exact and report.interpolates
 
 
 # ---------------------------------------------------------------------------
@@ -155,39 +209,63 @@ def test_a_single_cell_reproduces_the_convex_case():
     assert square.dimension(2) == square.cells[0].domain.dimension(2)
 
 
-def test_c1_matching_shrinks_the_space_and_matches_gradients():
-    """``smoothness=1`` imposes derivative matching across the shared facet.
-
-    Across a facet ``h = 0`` that is divisibility of each component of the jump
-    by ``h^2``, so the space sits between the merely continuous one and the
-    globally polynomial fields on the undivided rectangle.
-    """
-    split = PolyhedralComplex([
-        [(0, 0), (1, 0), (1, 1), (0, 1)],
-        [(1, 0), (2, 0), (2, 1), (1, 1)],
-    ])
+def test_split_rectangle_dimensions_and_exact_matching(rectangle):
+    """C¹ fields lie between globally polynomial fields and continuous splines."""
+    assert [len(c.exterior) for c in rectangle.cells] == [3, 3]
     whole = PolyhedralComplex([[(0, 0), (2, 0), (2, 1), (0, 1)]])
     for k in (3, 4, 5):
-        continuous = split.dimension(k, smoothness=0)
-        differentiable = split.dimension(k, smoothness=1)
+        continuous = rectangle.dimension(k, smoothness=0)
+        differentiable = rectangle.dimension(k, smoothness=1)
         assert whole.dimension(k) <= differentiable < continuous
 
-    variables = split.cells[0].domain.x
-    homogeniser = split.cells[0].domain.x0
-    for field in split.basis(4, smoothness=1):
-        left, right = field.fields[0], field.fields[1]
-        for t in np.linspace(0.05, 0.95, 7):
-            substitution = {variables[0]: 1.0, variables[1]: float(t), homogeniser: 1}
-            for component in range(2):
-                for axis in range(2):
-                    jump = (left[component].derivative(variables[axis])
-                            - right[component].derivative(variables[axis]))
-                    assert abs(float(jump.subs(substitution))) < 1e-9
+    for field in rectangle.basis(3):
+        assert field.interface_mismatch(samples_per_face=20, seed=1) < 1e-9
+    # Divisibility checks the values and both first derivatives on the entire edge.
+    x, y = rectangle.cells[0].domain.x
+    for field in rectangle.basis(4, smoothness=1):
+        for left, right in zip(field[0], field[1]):
+            assert (left - right) % (x - 1)**2 == 0
 
 
 def test_smoothness_must_be_nonnegative(L):
     with pytest.raises(ValueError, match='nonnegative'):
         L.gluing_matrix(3, smoothness=-1)
+
+
+def test_exact_orders_include_vertex_jets_and_the_affine_chart():
+    X = PolyhedralComplex([[(0, 0), (1, 0), (0, 1)], [(1, 0), (2, 0), (1, 1)]])
+    S = X.cells[0].domain.S
+    x, y, t = S.gens()
+    zero = VectorField([0, 0], S)
+    for jump, expected in [(1, -1), ((x-t)*y**2, 2), (t-1, infinity)]:
+        f = PiecewiseField(X, [VectorField([jump, 0], S), zero])
+        assert f.interface_orders() == {(0, 1): expected}
+        assert f.is_smooth(2) == (expected >= 2)
+        assert f.evaluate_exact((1, 0), cell=1) == [0, 0]
+        if expected == -1:
+            with pytest.raises(ValueError, match='traces'):
+                X.evaluate_exact(f, (1, 0))
+        else:
+            assert f.evaluate_exact((1, 0)) == [0, 0]
+    with pytest.raises(ValueError, match='outside'):
+        f.evaluate_exact((-1, 0))
+    with pytest.raises(ValueError, match='contain'):
+        f.evaluate_exact((0, 0), cell=1)
+    measured = VectorField([x, y], S.change_ring(RDF))
+    with pytest.raises(ValueError, match='exact'):
+        PiecewiseField(X, [measured, zero]).interface_orders()
+    with pytest.raises(ValueError, match='exact'):
+        PiecewiseField(X, [measured, zero]).evaluate_exact((0, 0))
+    assert f.evaluate([]).shape == (0, 2)
+    assert f.vorticity([]).shape == (0,)
+    with pytest.raises(ValueError, match='coordinates'):
+        X.cells_containing([[1, 2, 3]])
+
+    # Positional spatial coordinates and a constant vector without a ring.
+    a, b = QQ['a,b'].gens()
+    g = PiecewiseField(X, [VectorField([a-1, b]), VectorField([0, 0])])
+    assert g.interface_orders() == {(0, 1): 0}
+    assert g.interface_mismatch(order=1) == pytest.approx(np.sqrt(2))
 
 
 # ---------------------------------------------------------------------------
@@ -227,15 +305,9 @@ def test_irregular_annulus_is_generic(irregular):
     No cell has two parallel exterior facets, so every local model has the
     dimension of the corner model rather than that of a slab.
     """
-    from math import gcd
-
     def direction(row):
         a, b = QQ(row[0]), QQ(row[1])
-        scale = a.denominator() * b.denominator()
-        u, v = int(a * scale), int(b * scale)
-        g = gcd(abs(u), abs(v)) or 1
-        u, v = u // g, v // g
-        return (-u, -v) if (u < 0 or (u == 0 and v < 0)) else (u, v)
+        return b / a if a else None
 
     per_cell = [[direction(c.facets.row(i)) for i in c.exterior]
                 for c in irregular.cells]
@@ -285,21 +357,12 @@ def test_cells_containing_agrees_with_the_scalar_lookup(ring):
 # how smooth the glue actually is
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize("order", [0, 1, 2])
-def test_smoothness_profile_detects_the_requested_order(order):
-    """Round-off up to the requested order, a genuine jump one order above.
-
-    This is the test that the ``smoothness`` argument does what it claims: a
-    dimension count alone would not catch derivative traces stacked in the wrong
-    rows.
-    """
-    split = PolyhedralComplex([
-        [(0, 0), (1, 0), (1, 1), (0, 1)],
-        [(1, 0), (2, 0), (2, 1), (1, 1)],
-    ])
-    basis = split.basis(5, smoothness=order)
+def test_smoothness_profile_detects_the_requested_order(rectangle, order):
+    """All basis fields match to the requested order and some jump one order above."""
+    basis = rectangle.basis(5, smoothness=order)
     assert basis
-    profile = np.array([max(f.interface_mismatch(samples_per_face=12, order=r)
-                            for f in basis) for r in range(order + 2)])
+    profile = np.max([f.smoothness_profile(order + 1, samples_per_face=12, seed=4)
+                      for f in basis], axis=0)
     assert np.all(profile[:order + 1] < 1e-8)
     assert profile[order + 1] > 1e-6
 
@@ -326,28 +389,7 @@ def test_vorticity_jumps_across_an_interface_only_when_merely_continuous(ring):
     assert steps[0] > 20 * steps[2]
 
 
-def test_a_convex_decomposition_recovers_the_convex_model():
-    """Splitting a rectangle in two must not change the space of *global* fields.
-
-    Every continuous piecewise field on the split that is a polynomial of degree
-    at most ``k`` on each half need not be globally polynomial, so the dimension
-    is at least that of the convex model; the test pins that the convex fields
-    do appear inside it.
-    """
-    rectangle = PolyhedralComplex([
-        [(0, 0), (1, 0), (1, 1), (0, 1)],
-        [(1, 0), (2, 0), (2, 1), (1, 1)],
-    ])
-    assert [len(c.exterior) for c in rectangle.cells] == [3, 3]
-    whole = PolyhedralComplex([[(0, 0), (2, 0), (2, 1), (0, 1)]])
-    assert rectangle.dimension(3) >= whole.dimension(3)
-    for field in rectangle.basis(3):
-        assert field.interface_mismatch(samples_per_face=20) < 1e-9
-
-
 def test_unbounded_shared_ray_keeps_the_exterior_walls():
-    from sage.all import Polyhedron
-
     # The origin lies on both walls of each quadrant. The positive y ray,
     # rather than just its vertex, identifies which wall is shared.
     quadrants = [Polyhedron(ieqs=[(0, sign, 0), (0, 0, 1)], base_ring=QQ)
@@ -369,12 +411,13 @@ def test_non_face_to_face_partition_is_rejected():
         PolyhedralComplex([square, square])
 
 
-def test_oblique_interface_has_the_facet_power_kernel_in_three_dimensions():
-    from sage.all import Polyhedron
+def _opposite_half_spaces(row):
+    return PolyhedralComplex([Polyhedron(ieqs=[row], base_ring=QQ),
+                              Polyhedron(ieqs=[[-v for v in row]], base_ring=QQ)])
 
-    row = (1, 1, 2, -1)
-    split = PolyhedralComplex([Polyhedron(ieqs=[row], base_ring=QQ),
-                               Polyhedron(ieqs=[[-v for v in row]], base_ring=QQ)])
+
+def test_oblique_interface_has_the_facet_power_kernel_in_three_dimensions():
+    split = _opposite_half_spaces((1, 1, 2, -1))
     # Six quadratic trace monomials and three linear transverse-derivative
     # monomials, independently in each of three components.
     assert split.gluing_matrix(2, smoothness=1).dimensions() == (27, 60)
@@ -389,9 +432,7 @@ def test_oblique_interface_has_the_facet_power_kernel_in_three_dimensions():
 
 
 def test_cellwise_divergence_free_space_across_an_oblique_line():
-    from sage.all import Polyhedron
-
-    split = PolyhedralComplex([Polyhedron(ieqs=[(0, a, a)], base_ring=QQ) for a in (1, -1)])
+    split = _opposite_half_spaces((0, 1, 1))
     global_dimension = 2*6 - 3
     # A quadratic C^1 jump is h^2 times a constant vector. Exactly one
     # jump direction is divergence-free, namely the tangent to h = 0.
@@ -403,7 +444,6 @@ def test_cellwise_divergence_free_space_across_an_oblique_line():
 
     # Independent one-sided curls from an explicitly continuous field whose
     # left polynomial is (0,x+y) and whose right polynomial is zero.
-    from hyperplane_arrangements import PiecewiseField, VectorField
     domain = split.cells[0].domain
     x, y = domain.x
     field = PiecewiseField(split, [VectorField([0, x+y], domain.S),
@@ -411,14 +451,60 @@ def test_cellwise_divergence_free_space_across_an_oblique_line():
     assert field.vorticity((0, 0), cell=0)[0] == 1
     assert field.vorticity((0, 0), cell=1)[0] == 0
     assert np.isnan(field.vorticity((1, 1), cell=1)[0])
+    assert field.interface_orders() == {(0, 1): 0}
+
+    # This jump vanishes at the line's only vertex representative.
+    discontinuous = PiecewiseField(split, [VectorField([0, x], domain.S), field[1]])
+    assert not discontinuous.is_smooth()
+    assert discontinuous.interface_mismatch(seed=12) > 0
 
 
 def test_interface_matching_in_one_dimension():
-    from sage.all import Polyhedron
-
-    split = PolyhedralComplex([Polyhedron(ieqs=[(0, a)], base_ring=QQ) for a in (1, -1)])
+    split = _opposite_half_spaces((0, 1))
     assert split.gluing_matrix(3, smoothness=2).dimensions() == (3, 8)
     assert split.dimension(3, smoothness=2) == 5
     split.basis(3)
     with pytest.raises(ValueError, match='unknown method'):
         split.basis(3, method='invalid')
+
+
+# ---------------------------------------------------------------------------
+# homogeneous generators and their fixed-degree specializations
+# ---------------------------------------------------------------------------
+def test_homogeneous_module_on_one_cell():
+    X = PolyhedralComplex([[(0, 0), (1, 0), (0, 1)]])
+    generators = X.homogeneous_generators()
+    assert X.homogeneous_generators(0) is generators
+    assert generators.degrees() == [2, 2, 2]
+    for k in range(4):
+        assert X.dimension(k, method='global-syzygy') == X.dimension(k)
+
+
+@pytest.mark.parametrize('order', [0, 1, 2])
+def test_oblique_translated_interface_all_degrees(order):
+    X = _opposite_half_spaces((1, 2, -1))
+    x, y, t = X.cells[0].domain.S.gens()
+    power = (2*x - y + t) ** (order + 1)
+    model = X.homogeneous_generators(order)
+    assert model.degrees() == [0, 0, order + 1, order + 1]
+    for g in model:
+        assert all(p.is_homogeneous() for p in g)
+        assert all((g[q] - g[2+q]) % power == 0 for q in range(2))
+    for k in range(4):
+        assert X.dimension(k, method='global-syzygy', smoothness=order) == X.dimension(k, smoothness=order)
+
+
+def test_isolated_cells_contribute_independent_generators():
+    X = PolyhedralComplex([[(0,), (1,)], [(3,), (4,)]])
+    assert X.homogeneous_generators().degrees() == [2, 2]
+    assert X.dimension(2, method='global-syzygy') == 2
+
+
+def test_jet_at_a_contact_without_a_shared_facet():
+    X = PolyhedralComplex([[(0, 0), (1, 0), (1, 1), (0, 1)],
+                           [(1, 1), (2, 1), (2, 2), (1, 2)]])
+    # Both fields vanish at the vertex by tangency. Their first derivatives
+    # need two additional equations when r=1.
+    assert X.dimension(2, method='global-syzygy') == X.dimension(2) == 4
+    assert X.dimension(2, method='global-syzygy', smoothness=1) == 2
+    assert X.dimension(2, smoothness=1) == 2

@@ -10,15 +10,45 @@ from .utils import _normal_key, remove_duplicate_planes
 
 if TYPE_CHECKING:
     from .arrangement import HyperplaneArrangement
-    from .minimal_region_nd import SolutionND
+    from .minimal_region_nd import OffsetSearch, SolutionND
 
 
 @dataclass(frozen=True)
 class RestrictionSearchResult:
-    """A realized affine configuration, its cone, and comparison with the input."""
+    r"""
+    A realized configuration, its cone, and comparison with the input.
+
+    ``matches_input`` is just a comparison of counts. With an offset-space
+    search, ``is_minimal`` records a proved answer for the original cone,
+    or None when the bounds do not decide that question.
+
+    INPUT:
+
+    - ``solution`` -- an affine arrangement with its chamber count
+
+    - ``cone`` -- the central arrangement obtained by homogenization
+
+    - ``matches_input`` -- whether chamber counts agree
+
+    - ``certificate`` -- optional result of the exact offset search (default:
+      ``None``)
+
+    - ``is_minimal`` -- optional decision on minimality of the input (default:
+      ``None``)
+
+    EXAMPLES::
+
+        sage: from hyperplane_arrangements import HyperplaneArrangement
+        sage: A = HyperplaneArrangement.cone([(1,0),(0,1)], [[1],[0]])
+        sage: r = A.search_restriction(method="exact")
+        sage: r.matches_input, r.is_minimal
+        (True, True)
+    """
     solution: 'SolutionND'
     cone: 'HyperplaneArrangement'
     matches_input: bool
+    certificate: 'OffsetSearch | None' = None
+    is_minimal: bool | None = None
 
 
 def _equations(normals, offsets_by_dir, field, *, dimension=None):
@@ -53,7 +83,24 @@ def _equations(normals, offsets_by_dir, field, *, dimension=None):
 
 
 def to_sage_affine(normals, offsets_by_dir, *, base_field=QQ):
-    """Native Sage affine arrangement for the equations a·x=c."""
+    r"""
+    Native Sage affine arrangement for the equations a·x=c.
+
+    INPUT:
+
+    - ``normals`` -- sequence of nonzero normals
+
+    - ``offsets_by_dir`` -- one sequence of offsets per supplied direction
+
+    - ``base_field`` -- coefficient field (default: the rationals)
+
+    EXAMPLES::
+
+        sage: from hyperplane_arrangements.affine import to_sage_affine
+        sage: A = to_sage_affine([(1,0),(0,1)], [[0,1],[0]])
+        sage: A.n_regions()
+        6
+    """
     from sage.geometry.hyperplane_arrangement.arrangement import HyperplaneArrangements
     rows = _equations(normals, offsets_by_dir, base_field)
     parent = HyperplaneArrangements(base_field, tuple(f'x{i}' for i in range(rows.ncols() - 1)))
@@ -63,7 +110,25 @@ def to_sage_affine(normals, offsets_by_dir, *, base_field=QQ):
 
 
 def yoshinaga_multi_bound(normals, offsets_by_dir, *, base_field=QQ):
-    """Yoshinaga's chamber bound from the exponents of the planar multirestriction."""
+    r"""
+    Yoshinaga's chamber bound from the exponents of the planar multirestriction.
+
+    INPUT:
+
+    - ``normals`` -- sequence of nonzero normals
+
+    - ``offsets_by_dir`` -- one sequence of offsets per supplied direction
+
+    - ``base_field`` -- coefficient field (default: the rationals)
+
+    OUTPUT: Product of the two multirestriction exponents incremented by one.
+
+    EXAMPLES::
+
+        sage: from hyperplane_arrangements.affine import yoshinaga_multi_bound
+        sage: yoshinaga_multi_bound([(1,0),(0,1)], [[0,1],[0]])
+        6
+    """
     from .arrangement import HyperplaneArrangement
     rows = _equations(normals, offsets_by_dir, base_field, dimension=2)
     directions, counts = remove_duplicate_planes(rows[:, :2])

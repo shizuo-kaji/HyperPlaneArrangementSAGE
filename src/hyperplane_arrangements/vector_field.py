@@ -1,17 +1,73 @@
+r"""
+Polynomial vector fields and their graded pieces
+
+Write a derivation as `\theta = \sum_i f_i \partial_{x_i}`. A
+:class:`VectorField` stores the vector of coefficients `(f_i)_i`.
+The coefficient degree is the grading used for logarithmic derivations.
+
+A :class:`VectorFieldModule` stores generators. Its :meth:`~VectorFieldModule.graded_component`
+forms all monomial multiples of the requested degree before taking a basis.
+Its differential operators act on the span over the coefficient **field**.
+For instance, compute the divergence-free linear fields on the plane::
+
+    sage: from hyperplane_arrangements import VectorFieldModule
+    sage: S.<x,y> = PolynomialRing(QQ)
+    sage: M = VectorFieldModule(matrix.identity(S, 2).rows())
+    sage: linear = M.graded_component(1)
+    sage: len(linear), len(linear.divergence_free())
+    (4, 3)
+
+The affine chart of a cone uses the last variable as the homogenizing
+coordinate. Its projected fields have one fewer component and retain the
+original polynomial ring. See :meth:`VectorField.dehomogenize`.
+"""
+
 from operator import index
 
 import numpy as np
+# Standalone Python programs may import the package before starting Sage.
+# This named import finishes Sage's lazy initialization before we build modules.
+from sage.all import diff
 from sage.structure.sage_object import SageObject
 from sage.modules.free_module_element import vector
 from sage.matrix.constructor import matrix
 from sage.rings.polynomial.polynomial_ring_constructor import PolynomialRing
 from sage.rings.rational_field import QQ
-from sage.all import diff
+
 from .field_tools import coefficient_table, evaluate_affine_field, evaluate_terms
 from .utils import homogeneous_exponents, exponent_to_polynomial
 
+
+def _exponent_tuple(key):
+    """Sage uses integer monomial keys for native univariate rings."""
+    return tuple(key) if hasattr(key, '__iter__') else (key,)
+
+
 class VectorField(SageObject):
-    """Polynomial components of a derivation. The Sage coefficient vector is `v`."""
+    r"""
+    A polynomial vector field in the coordinate order of its ring.
+
+    INPUT:
+
+    - ``components`` -- a Sage vector or a sequence of polynomial coefficients
+    - ``S`` -- (optional) polynomial ring to use for coercion, for example
+      when all entries are constants
+
+    The attribute ``v`` is the underlying Sage vector and ``S`` its base ring.
+    With a supplied ring, the coefficients use the common parent of that
+    ring and the original entries.
+
+    EXAMPLES::
+
+        sage: from hyperplane_arrangements import VectorField
+        sage: S.<x,y> = PolynomialRing(QQ)
+        sage: rotation = VectorField([-y, x])
+        sage: rotation.v.dot_product(vector([x, y]))
+        0
+        sage: drift = VectorField([1, 0], S)
+        sage: 2*rotation + drift
+        (-2*y + 1, 2*x)
+    """
 
     def __init__(self, components, S=None):
         from sage.structure.element import Vector, get_coercion_model
@@ -54,11 +110,45 @@ class VectorField(SageObject):
         return self.v._latex_()
 
     def degree(self):
-        """Maximum degree of a component, or -1 for an empty field."""
+        r"""
+        Return the maximum total degree of the coefficients.
+
+        The empty vector has degree `-1`. Zero coefficients use the degree
+        convention of their polynomial ring.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import VectorField
+            sage: S.<x,y> = PolynomialRing(QQ)
+            sage: VectorField([x^2*y, 1]).degree()
+            3
+        """
         return max((p.degree() for p in self.v), default=-1)
 
     def dehomogenize(self):
-        """Project to the chart t=1, with t the final homogeneous coordinate."""
+        r"""
+        Project a homogeneous field to the chart `t=1`.
+
+        OUTPUT:
+
+        A field with one fewer component over the same polynomial ring.
+        The input must have one component per variable, with `t` last.
+
+        ALGORITHM:
+
+        Differentiate the affine coordinates `x_i/t`. The resulting
+        coefficients on the chart are `f_i(x,1)-x_i f_t(x,1)`. The
+        correction removes the Euler direction.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import VectorField
+            sage: S.<x,y,t> = PolynomialRing(QQ)
+            sage: VectorField([x, y, t]).dehomogenize()
+            (0, 0)
+            sage: VectorField([t, 0, t]).dehomogenize()
+            (-x + 1, -y)
+        """
         variables = self.S.gens()
         if len(self) != len(variables) or not variables:
             raise ValueError('expected one component per homogeneous coordinate')
@@ -68,20 +158,53 @@ class VectorField(SageObject):
                                           for f, x in zip(self.v[:-1], variables)]))
 
     def divergence(self):
-        """Compute divergence of vector field."""
+        r"""
+        Return the divergence `\sum_i \partial f_i/\partial x_i`.
+
+        A trailing homogenizing variable with no matching component is
+        held fixed.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import VectorField
+            sage: S.<x,y,t> = PolynomialRing(QQ)
+            sage: VectorField([x^2, x*y]).divergence()
+            3*x
+        """
         v = self.S.gens()
         n_spatial = min(len(self.v), len(v))
         return sum(diff(self.v[i], v[i]) for i in range(n_spatial))
 
     def curl(self):
-        """Compute rotation of 2D vector field."""
+        r"""
+        Return the scalar curl `\partial_x v-\partial_y u`.
+
+        This uses the first two components `(u,v)` and coordinates `(x,y)`,
+        even if there are more. See :meth:`vorticity` for point samples.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import VectorField
+            sage: S.<x,y> = PolynomialRing(QQ)
+            sage: VectorField([-y, x]).curl()
+            2
+        """
         v = self.S.gens()
         if len(self.v) < 2 or len(v) < 2:
             raise NotImplementedError("Rotation requires at least two coordinates")
         return diff(self.v[1], v[0]) - diff(self.v[0], v[1])
 
     def laplacian(self):
-        """Compute Laplacian of vector field (∇²u)."""
+        r"""
+        Return the componentwise Laplacian in the spatial variables.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import VectorField
+            sage: S.<x,y> = PolynomialRing(QQ)
+            sage: VectorField([x^2+y^2, x*y]).laplacian()
+            (4, 0)
+        """
         v = self.S.gens()
         n_spatial = min(len(self.v), len(v))
         data = [sum(diff(diff(self.v[j], v[i]), v[i]) for i in range(n_spatial))
@@ -100,7 +223,39 @@ class VectorField(SageObject):
         return np.full(len(pts), float(polynomial), dtype=float)
 
     def evaluate(self, points) -> np.ndarray:
-        """Evaluate this vector field numerically at one point or an array of points."""
+        r"""
+        Evaluate the field numerically at a batch of real points.
+
+        INPUT:
+
+        - ``points`` -- one point with `d` coordinates or an array of shape
+          `(N,d)`, where `d` is the number of field components
+
+        OUTPUT:
+
+        A floating-point NumPy array of shape `(N,d)`. A single point gives
+        one row. For an affine field in a cone ring the last coordinate
+        is set to one.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import VectorField
+            sage: S.<x,y> = PolynomialRing(QQ)
+            sage: F = VectorField([-y, x])
+            sage: F.evaluate([(1, 2), (3, 4)]).tolist()
+            [[-2.0, 1.0], [-4.0, 3.0]]
+            sage: F.evaluate([1, 2]).shape
+            (1, 2)
+
+        TESTS::
+
+            sage: F.evaluate([]).shape
+            (0, 2)
+            sage: F.evaluate([1, 2, 3])
+            Traceback (most recent call last):
+            ...
+            ValueError: expected points with 2 coordinates
+        """
         d = len(self)
         pts = np.asarray(points, dtype=float)
         if pts.ndim == 1 and not pts.size:
@@ -119,7 +274,25 @@ class VectorField(SageObject):
         return np.column_stack([self._evaluate_polynomial(c, pts) for c in components])
 
     def vorticity(self, points) -> np.ndarray:
-        """Evaluate the planar scalar curl ``dv/dx - du/dy`` numerically at ``points``."""
+        r"""
+        Evaluate the scalar curl of a planar field at real points.
+
+        INPUT:
+
+        - ``points`` -- a single point or an array of shape `(N,2)`
+
+        OUTPUT:
+
+        A floating-point NumPy array of length `N` with the sign convention
+        of :meth:`curl`.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import VectorField
+            sage: S.<x,y> = PolynomialRing(QQ)
+            sage: VectorField([0, x^2]).vorticity([(1, 2), (-1, 2)]).tolist()
+            [2.0, -2.0]
+        """
         if len(self) != 2:
             raise NotImplementedError('scalar vorticity is planar only')
         pts = np.asarray(points, dtype=float)
@@ -133,7 +306,22 @@ class VectorField(SageObject):
         return self._evaluate_polynomial(self.curl(), pts)
 
     def to_derivative(self):
-        """Encode the components as coefficients of formal derivative symbols."""
+        r"""
+        Encode the coefficients as a polynomial `\sum_i f_i d_i`.
+
+        OUTPUT:
+
+        A polynomial with one commuting indeterminate appended per
+        component. The new names avoid existing coordinate names.
+        Multiplication in this ring is ordinary polynomial multiplication.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import VectorField
+            sage: S.<x,y> = PolynomialRing(QQ)
+            sage: VectorField([-y, x]).to_derivative()
+            -y*d0 + x*d1
+        """
         coords = self.S.variable_names()
         count = len(self)
         prefix = 'd'
@@ -148,11 +336,39 @@ class VectorField(SageObject):
 
     @classmethod
     def from_derivative(cls, expr, S=None):
-        """Decode a first-order expression into a field over its coordinate ring.
+        r"""
+        Recover a vector field from a first-order expression.
 
-        Symbols from :meth:`to_derivative` specify the component count, even
-        for a deconed or zero field. Supply ``S`` to select an explicit
-        coordinate ring or to decode custom derivative names.
+        INPUT:
+
+        - ``expr`` -- a polynomial homogeneous of degree one in the formal
+          derivative variables, or zero
+        - ``S`` -- (optional) coordinate ring whose variables occur first
+          in the expression. Supply this for custom derivative names.
+
+        OUTPUT:
+
+        A :class:`VectorField` in the order of the trailing symbols.
+        The names used by :meth:`to_derivative` determine the number of
+        components even for an affine field with zero coefficients.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import VectorField
+            sage: S.<x,y,t> = PolynomialRing(QQ)
+            sage: F = VectorField([0, 0], S)
+            sage: VectorField.from_derivative(F.to_derivative())
+            (0, 0)
+            sage: R.<x,y,t,dx,dy> = PolynomialRing(QQ)
+            sage: VectorField.from_derivative(x*dx - y*dy, S)
+            (x, -y)
+
+        TESTS::
+
+            sage: VectorField.from_derivative(dx*dy, S)
+            Traceback (most recent call last):
+            ...
+            ValueError: each term must be linear in the derivative symbols
         """
         import re
         ring = expr.parent()
@@ -183,9 +399,32 @@ class VectorField(SageObject):
 
 
 class VectorFieldModule(SageObject):
+    r"""
+    An ordered list of polynomial vector fields generating a module.
+
+    INPUT:
+
+    - ``generators`` -- iterable of :class:`VectorField` objects or
+      coefficient vectors in the same coordinates
+
+    The list ``gens`` retains the input order and may contain redundant
+    generators. Use :meth:`minimal_generating_set` for a homogeneous
+    module over the polynomial ring and :meth:`vector_basis` for the
+    span of the given fields over the coefficient field.
+
+    EXAMPLES::
+
+        sage: from hyperplane_arrangements import VectorFieldModule
+        sage: S.<x,y> = PolynomialRing(QQ)
+        sage: M = VectorFieldModule([[x, 0], [x^2, 0], [0, y]])
+        sage: M[1]
+        (x^2, 0)
+        sage: len(M.vector_basis()), len(M.minimal_generating_set())
+        (3, 2)
+        sage: M[1:].degrees()
+        [1, 2]
     """
-    A class representing a module of vector fields.
-    """
+
     def __init__(self, generators):
         self.gens = [g if isinstance(g, VectorField) else VectorField(g) for g in generators]
 
@@ -204,23 +443,72 @@ class VectorFieldModule(SageObject):
         return f"Module of Vector Fields with {len(self.gens)} generators"
 
     def degrees(self):
-        """Return the sorted degree sequence of the derivations."""
+        r"""
+        Return the sorted generator degrees.
+
+        Read each generator's degree directly to preserve the order of
+        ``gens``.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import VectorFieldModule
+            sage: S.<x,y> = PolynomialRing(QQ)
+            sage: M = VectorFieldModule([[x^2, 0], [0, y]])
+            sage: M.degrees(), [g.degree() for g in M]
+            ([1, 2], [2, 1])
+        """
         return sorted(g.degree() for g in self.gens)
 
     def coefficient_matrix(self):
-        """Matrix over the polynomial ring, with one row per generator."""
+        r"""
+        Return the matrix whose rows are the coefficient vectors in order.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import VectorFieldModule
+            sage: S.<x,y> = PolynomialRing(QQ)
+            sage: M = VectorFieldModule([[x, y], [0, y]])
+            sage: M.coefficient_matrix().det()
+            x*y
+        """
         return matrix([g.v for g in self.gens])
 
     def is_independent(self):
-        """Whether the generators are linearly independent over the polynomial ring."""
+        r"""
+        Test linear independence over the polynomial ring by row rank.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import VectorFieldModule
+            sage: S.<x,y> = PolynomialRing(QQ)
+            sage: M = VectorFieldModule([[x, 0], [y, 0]])
+            sage: M.is_independent(), len(M.vector_basis())
+            (False, 2)
+        """
         return self.coefficient_matrix().rank() == len(self)
 
     def vector_basis(self):
-        """Extract a vector-space basis from the generators."""
+        r"""
+        Select a basis for the span over the coefficient field.
+
+        OUTPUT:
+
+        A :class:`VectorFieldModule` of the pivot columns of the flattened
+        coefficient matrix. Generators may have different degrees.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import VectorFieldModule
+            sage: S.<x,y> = PolynomialRing(QQ)
+            sage: M = VectorFieldModule(matrix(S, [[1, 0], [0, 1], [1, 1]]).rows())
+            sage: M.vector_basis().coefficient_matrix()
+            [1 0]
+            [0 1]
+        """
         if not self.gens:
             return VectorFieldModule([])
         n_comp = len(self.gens[0])
-        exponents = {tuple(e) for field in self.gens for p in field for e in p.dict()}
+        exponents = {_exponent_tuple(e) for field in self.gens for p in field for e in p.dict()}
         if not exponents:
             return VectorFieldModule([])
         Sk_dic = {e: i for i, e in enumerate(sorted(exponents))}
@@ -228,7 +516,34 @@ class VectorFieldModule(SageObject):
         return VectorFieldModule([self.gens[i] for i in V1.pivots()])
 
     def flatten_coefficients(self, Sk_dic, n=0):
-        """Convert elements to flattened vectors based on degrees."""
+        r"""
+        Express the given fields as columns over the coefficient field.
+
+        INPUT:
+
+        - ``Sk_dic`` -- a dictionary mapping exponent tuples of equal
+          length to consecutive positions starting at zero
+        - ``n`` -- number of components to read. The default ``0`` uses
+          the length of an exponent tuple.
+
+        OUTPUT:
+
+        A matrix whose row `n j+i` holds component `i` of the coefficient
+        at monomial position `j`. Monomials outside the dictionary are
+        skipped. For an affine field in a cone ring, supply only spatial
+        exponents when the homogenizing variable is absent from the field.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import VectorFieldModule
+            sage: S.<x,y> = PolynomialRing(QQ)
+            sage: M = VectorFieldModule([[x, y], [0, y]])
+            sage: M.flatten_coefficients({(1, 0): 0, (0, 1): 1})
+            [1 0]
+            [0 0]
+            [0 0]
+            [1 1]
+        """
         if not self.gens:
             raise ValueError("Input list cannot be empty")
 
@@ -239,7 +554,7 @@ class VectorFieldModule(SageObject):
         for j, u in enumerate(self.gens):
             for i in range(nn):
                 for e, c in u[i].dict().items():
-                    row = Sk_dic.get(tuple(e[:ngens]))
+                    row = Sk_dic.get(_exponent_tuple(e)[:ngens])
                     if row is not None:
                         L[row * nn + i, j] = c
 
@@ -247,13 +562,29 @@ class VectorFieldModule(SageObject):
         return matrix(field, len(Sk_dic) * nn, len(self.gens), L)
 
     def graded_component(self, degree):
-        """Compute the graded component of target degree.
+        r"""
+        Return a vector-space basis for one homogeneous component.
 
-        Each generator ``u`` of degree ``d <= degree`` is multiplied by every
-        monomial of degree ``degree - d``; the span of the results is then reduced
-        to a basis.  Note that the degree must be read off each generator
-        individually -- :meth:`degrees` returns the *sorted* degree sequence,
-        which need not line up with the order of :attr:`gens`.
+        INPUT:
+
+        - ``degree`` -- integer target degree `k`
+
+        ALGORITHM:
+
+        For each homogeneous generator of degree `d \leq k`, take all its
+        multiples by monomials of degree `k-d`. Apply :meth:`vector_basis`
+        to the resulting list. This uses the degree of each generator in
+        its original position.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import VectorFieldModule
+            sage: S.<x,y> = PolynomialRing(QQ)
+            sage: M = VectorFieldModule([[x^2, 0], [0, y]])
+            sage: M.graded_component(1).coefficient_matrix()
+            [0 y]
+            sage: M.graded_component(2).degrees()
+            [2, 2, 2]
         """
         degree = index(degree)
         if not self.gens:
@@ -273,14 +604,42 @@ class VectorFieldModule(SageObject):
         return mod.vector_basis()
 
     def generators_by_degree(self):
-        """Arrange generators with respect to degrees."""
+        r"""
+        Return a dictionary mapping each degree to its list of generators.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import VectorFieldModule
+            sage: S.<x,y> = PolynomialRing(QQ)
+            sage: M = VectorFieldModule([[x, 0], [0, y^2], [0, y]])
+            sage: M.generators_by_degree()[1]
+            [(x, 0), (0, y)]
+        """
         result = {}
         for gen in self.gens:
             result.setdefault(gen.degree(), []).append(gen)
         return result
 
     def minimal_generating_set(self):
-        """Select a minimal subset of homogeneous module generators."""
+        r"""
+        Select a minimal subset of homogeneous generators over the ring.
+
+        ALGORITHM:
+
+        Process generators by increasing degree. In the enlarged ring
+        from :meth:`VectorField.to_derivative`, each generator has degree
+        one in the derivative symbols. The degree-one part of their ideal
+        is precisely the span over the coordinate ring, so ideal membership
+        detects redundant fields.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import VectorFieldModule
+            sage: S.<x,y> = PolynomialRing(QQ)
+            sage: M = VectorFieldModule([[x^2, x*y], [x, y], [0, y]])
+            sage: M.minimal_generating_set().degrees()
+            [1, 1]
+        """
         if not self.gens:
             return VectorFieldModule([])
 
@@ -306,13 +665,35 @@ class VectorFieldModule(SageObject):
         return VectorFieldModule(chosen)
 
     def image_lambda(self, n):
-        r"""Matrix of the multiplication maps ``lambda_j: u \mapsto x_j u``.
+        r"""
+        Return the matrix of coordinate multiplication `u \mapsto x_j u`.
 
-        The generators must all be homogeneous of the same degree ``k``: the
-        target is indexed by the monomials of degree exactly ``k + 1``, so that
-        the result lines up with ``flatten_coefficients(homogeneous_exponents(k + 1, n))``.
-        This is the contract ``HyperplaneArrangement._minimal_generators_linear``
-        relies on when it augments the two matrices.
+        INPUT:
+
+        - ``n`` -- number of variables and components
+
+        OUTPUT:
+
+        For homogeneous generators of one degree `k`, the columns encode
+        the multiples `x_j u` in generator order, then coordinate order.
+        Row blocks correspond to monomials of degree exactly `k+1`.
+        An empty input gives a `0 \times 0` matrix.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import VectorFieldModule
+            sage: S.<x,y> = PolynomialRing(QQ)
+            sage: M = VectorFieldModule([[x, 0], [y, 0]])
+            sage: L = M.image_lambda(2)
+            sage: L.dimensions(), L.rank()
+            ((6, 4), 3)
+
+        TESTS::
+
+            sage: VectorFieldModule([[x, 0], [0, y^2]]).image_lambda(2)
+            Traceback (most recent call last):
+            ...
+            ValueError: image_lambda requires generators of a single degree, got degrees [1, 2]; split the module with generators_by_degree() first
         """
         if not self.gens:
             return matrix(QQ, 0, 0)
@@ -334,7 +715,8 @@ class VectorFieldModule(SageObject):
             for j in range(n):
                 for i in range(n):
                     for e, c in u[i].dict().items():
-                        le = tuple(e[:j]) + (e[j] + 1,) + tuple(e[j + 1:n])
+                        e = _exponent_tuple(e)
+                        le = e[:j] + (e[j] + 1,) + e[j + 1:n]
                         L[Sk1_dic[le]*n + i, num] = c
                 num += 1
 
@@ -342,11 +724,32 @@ class VectorFieldModule(SageObject):
         return matrix(field, len(Sk1_dic)*n, len(self.gens)*n, L)
 
     def differential_kernel(self, operator):
-        """Kernel of a linear operator on the vector-space span of these fields.
+        r"""
+        Restrict a linear operator to the span over the coefficient field.
 
-        The operator evaluates a field to a scalar polynomial or a VectorField
-        of polynomial components, all in the input ring. Polynomial coefficients
-        in the differential operator are allowed.
+        INPUT:
+
+        - ``operator`` -- callable taking one field to a scalar polynomial
+          or a :class:`VectorField` of fixed positive length over the
+          input ring. It must be linear over the coefficient field.
+
+        OUTPUT:
+
+        A :class:`VectorFieldModule` spanning the kernel. If the input
+        fields form a basis, so do the returned fields. For a redundant
+        list, use :meth:`vector_basis` to discard dependencies.
+
+        EXAMPLES:
+
+        Select fields tangent to the level sets of `x^2+y^2`::
+
+            sage: from hyperplane_arrangements import VectorFieldModule
+            sage: S.<x,y> = PolynomialRing(QQ)
+            sage: M = VectorFieldModule(matrix.identity(S, 2).rows())
+            sage: linear = M.graded_component(1)
+            sage: K = linear.differential_kernel(lambda F: x*F[0] + y*F[1])
+            sage: len(K), K[0].divergence()
+            (1, 0)
         """
         if not self.gens:
             return VectorFieldModule([])
@@ -360,7 +763,7 @@ class VectorFieldModule(SageObject):
         n_comp = len(vectors[0])
         if not n_comp or any(len(v) != n_comp for v in vectors):
             raise ValueError('operator outputs must have a fixed positive number of components')
-        exponents = sorted({tuple(e) for v in vectors for p in v for e in p.dict()})
+        exponents = sorted({_exponent_tuple(e) for v in vectors for p in v for e in p.dict()})
         if not exponents:
             return VectorFieldModule(list(self.gens))
         rows = {e: i for i, e in enumerate(exponents)}
@@ -372,29 +775,66 @@ class VectorFieldModule(SageObject):
 
     def divergence_free(self):
         r"""
-        Return the submodule of divergence-free vector fields.
+        Return the kernel of divergence on the span over the base field.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import VectorFieldModule
+            sage: S.<x,y> = PolynomialRing(QQ)
+            sage: M = VectorFieldModule([[x, 0], [0, y]])
+            sage: M.divergence_free().coefficient_matrix()
+            [ x -y]
         """
         return self.differential_kernel(VectorField.divergence)
 
     def curl_free(self):
-        """Kernel of the scalar planar curl on the span of the generators."""
+        r"""
+        Return the kernel of scalar curl on the span over the base field.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import VectorFieldModule
+            sage: S.<x,y> = PolynomialRing(QQ)
+            sage: M = VectorFieldModule([[y, 0], [0, x]])
+            sage: M.curl_free().coefficient_matrix()
+            [y x]
+        """
         return self.differential_kernel(VectorField.curl)
 
     def harmonic(self):
         r"""
-        Return the submodule of componentwise harmonic vector fields.
+        Return the kernel of the componentwise Laplacian over the base field.
 
-        The Laplacian is a vector, so the constraint has as many rows as the
-        generators have components -- ``ell`` for an affine basis, ``ell + 1``
-        for the homogeneous generators of ``D(A)``.  Reading that off the
-        generators themselves keeps the method correct in both settings.
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import VectorFieldModule
+            sage: S.<x,y> = PolynomialRing(QQ)
+            sage: M = VectorFieldModule(matrix.identity(S, 2).rows())
+            sage: len(M.graded_component(2).harmonic())
+            4
         """
         if not self.gens:
             return VectorFieldModule([])
         return self.differential_kernel(VectorField.laplacian)
 
     def affine_basis(self):
-        """A vector-space basis on the chart with final coordinate equal to one."""
+        r"""
+        Return a vector-space basis on the final coordinate chart.
+
+        Project every homogeneous generator using
+        :meth:`VectorField.dehomogenize` and extract a basis. For input
+        fields already having one fewer component than variables, only
+        the basis selection is needed.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import VectorFieldModule
+            sage: S.<x,y,t> = PolynomialRing(QQ)
+            sage: M = VectorFieldModule([[x, y, t], [t, 0, 0], [0, t, 0]])
+            sage: M.affine_basis().coefficient_matrix()
+            [1 0]
+            [0 1]
+        """
         if not self.gens:
             return VectorFieldModule([])
         n = self.gens[0].S.ngens()

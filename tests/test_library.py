@@ -1,63 +1,42 @@
 import pytest
+
+from conftest import require_sage
+
+require_sage()
+
 from sage.all import QQ, matrix
 
 from hyperplane_arrangements import library
-from hyperplane_arrangements.library import braid, type_B, type_D, shi, catalan, linial, ish
 
 
 def test_classical_arrangements_when_named_hyperplanes_coincide():
     from sage.all import GF
 
     assert library.boolean_plus_diagonal(1).num_planes == 1
-    assert type_B(3, base_field=GF(2)).num_planes == 6
-    assert type_D(3, base_field=GF(2)).num_planes == 3
-
-def test_presets():
-    A = braid(3)
-    assert A.num_planes == 3
-    assert A.n == 3
-    
-    B = type_B(3)
-    assert B.num_planes == 9
-    assert B.n == 3
-    
-    D = type_D(3)
-    assert D.num_planes == 6
-    
-    S = shi(3)
-    assert S.num_planes == 7
-    assert S.n == 4
-    
-    C = catalan(3)
-    assert C.num_planes == 10
-    
-    L = linial(3)
-    assert L.num_planes == 4
-    
-    I = ish(3)
-    assert I.num_planes == 7
-    assert I.n == 4
+    assert library.type_B(3, base_field=GF(2)).num_planes == 6
+    assert library.type_D(3, base_field=GF(2)).num_planes == 3
 
 
-from hyperplane_arrangements.library import exceptional_coxeter
+@pytest.mark.parametrize("factory,planes,dimension", [
+    (library.braid, 3, 3),
+    (library.type_B, 9, 3),
+    (library.type_D, 6, 3),
+    (library.shi, 7, 4),
+    (library.catalan, 10, 4),
+    (library.linial, 4, 4),
+    (library.ish, 7, 4),
+])
+def test_classical_presets(factory, planes, dimension):
+    A = factory(3)
+    assert (A.num_planes, A.n) == (planes, dimension)
 
-def test_exceptional_coxeter():
-    F4 = exceptional_coxeter('F4')
-    assert F4.num_planes == 24
-    assert F4.n == 4
-    
-    G2 = exceptional_coxeter('G2')
-    assert G2.num_planes == 6
-    assert G2.n == 3
-    
-    H3 = exceptional_coxeter('H3')
-    assert H3.num_planes == 15
-    assert H3.n == 3
-    
-    H4 = exceptional_coxeter('H4')
-    assert H4.num_planes == 60
-    assert H4.n == 4
 
+@pytest.mark.parametrize("kind,planes,dimension", [
+    ("F4", 24, 4), ("G2", 6, 3), ("H3", 15, 3), ("H4", 60, 4),
+])
+def test_exceptional_coxeter(kind, planes, dimension):
+    A = library.exceptional_coxeter(kind)
+    assert (A.num_planes, A.n) == (planes, dimension)
 
 
 # --- Named examples: pin the invariants the notebooks rely on ---
@@ -98,6 +77,9 @@ def test_spog_examples_are_spog_and_pog_example_is_not():
 
 def test_ziegler_pair_same_lattice_different_degrees():
     A, B = library.ziegler_pair()
+    for arrangement, u in ((A, QQ(5)/3), (B, QQ(3))):
+        family = matrix(QQ, library.ziegler_family_rows(u))
+        assert all(a.cross_product(b).is_zero() for a, b in zip(arrangement.mat, family, strict=True))
     assert A.intersection_lattice().is_isomorphic(B.intersection_lattice())
     assert A.characteristic_polynomial() == B.characteristic_polynomial()
     assert A.degrees() == [1, 6, 6, 6, 6, 6, 6]
@@ -137,14 +119,15 @@ def test_exceptional_coxeter_rejects_unknown_type():
 ])
 def test_paper_candidate_lists(factory, num_candidates, proper, height, generates):
     A, G = factory()
+    criterion = A.saito(G)
     assert len(G) == num_candidates
     assert all(A.is_logarithmic(g.v) for g in G)
 
-    I = A.saito(G).scaled_minor_ideal()
+    I = criterion.scaled_minor_ideal()
     assert (not I.is_one()) is proper
     if proper:
-        assert A.saito(G).scaled_minor_ideal_height() == height
-    assert A.saito(G).generates() is generates
+        assert criterion.scaled_minor_ideal_height() == height
+    assert criterion.generates() is generates
 
 
 def test_four_generic_planes_certifies_minimal_spog():
@@ -160,20 +143,22 @@ def test_four_generic_planes_certifies_minimal_spog():
 
 def test_boolean_non_reflexive_list_has_koszul_syzygies():
     A, G = library.boolean_non_reflexive_list()
+    criterion = A.saito(G)
     # rank of Syz(G) is p - ell = 2, but it needs the three Koszul generators
-    assert A.saito(G).syzygy_matrix().nrows() == 3
-    defect = A.saito(G).generation_defect()
+    assert criterion.syzygy_matrix().nrows() == 3
+    defect = criterion.generation_defect()
     assert not defect['generates']
     assert (defect['dimension'], defect['vdim']) == (0, 1)   # D(A)/E = S/m
 
 
 def test_free_with_artificial_power_is_free_but_list_does_not_generate():
     A, G = library.free_with_artificial_power()
+    criterion = A.saito(G)
     assert bool(A.is_free)
     assert A.degrees() == [1, 1, 2]
     # d = (ell - 2) * k = 1 with k = |A| - ell = 1
-    assert A.saito(G).scaled_minor_ideal() == A.S.ideal(A.v)
-    assert not A.saito(G).generation_defect()['generates']
+    assert criterion.scaled_minor_ideal() == A.S.ideal(A.v)
+    assert not criterion.generation_defect()['generates']
 
 
 def test_global_height_pd_failure():

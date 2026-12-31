@@ -77,14 +77,8 @@ class _LogarithmicTarget:
     @cached_property
     def generators(self):
         if self.arrangement is not None:
-            A = self.arrangement
-            if self.orders is None:
-                G = A.minimal_generators()
-            else:
-                # Use the same orders used for the divisor and membership, even
-                # if the caller later edits the arrangement's multiplicity list.
-                fixed = type(A)(A.mat, coordinate_ring=A.S, multiplicity=self.orders)
-                G = fixed.minimal_generators(weighted=True)
+            # Use the orders captured with the divisor even after a weight edit.
+            G = self.arrangement._cached_minimal_generators(self.orders, 'basis', None)
             return tuple(tuple(g) for g in G)
         f = self.divisor
         S = f.parent()
@@ -100,9 +94,13 @@ class _LogarithmicTarget:
         return FreeResolution(matrix(S, len(self.generators), S.ngens(), self.generators))
 
     def projective_dimension(self, prime=None):
-        if self.arrangement is not None and self.orders is None and self.arrangement.n:
+        if self.arrangement is not None:
             A = self.arrangement
-            return A.projective_dimension() if prime is None else A.local_projective_dimension(prime)
+            if prime is None:
+                return A._derivation_resolution(self.orders).projective_dimension()
+            if self.orders is not None and tuple(A.multiplicity or ()) != self.orders:
+                A = type(A)(A.mat, coordinate_ring=A.S, multiplicity=self.orders)
+            return A.local_projective_dimension(prime, weighted=self.orders is not None)
         if self.divisor.parent().ngens() <= 2:
             # Reflexive modules over a regular ring of dimension <= 2 are projective.
             return 0

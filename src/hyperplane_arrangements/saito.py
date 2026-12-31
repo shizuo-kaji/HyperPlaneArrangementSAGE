@@ -8,19 +8,41 @@ from operator import index
 from sage.arith.misc import gcd
 from sage.libs.singular.function_factory import singular_function
 from sage.matrix.constructor import matrix
+from sage.structure.sage_object import SageObject
 
 from ._saito_module import (_LogarithmicTarget, _ReflexiveModuleTarget, _ideal_height, _image_projective_dimension,
                             _singular_module, _standard_basis)
 
 
-class SaitoCriterion:
-    r"""Saito criteria for one list of candidates in a fixed polynomial module.
+class SaitoCriterion(SageObject):
+    r"""
+    Saito criteria for one list of candidates in a fixed polynomial module.
 
     Construct with ``A.saito(G)``. With ``G`` omitted the rows are the minimal
     generators of `D(A)`. Use ``from_hypersurface`` or ``from_module`` for the
     other reflexive targets. Row indices in minors and relations refer to this
     fixed ordering. Reports return data suitable for display or further tests.
+
+    INPUT:
+
+    - ``arrangement`` -- a central arrangement
+
+    - ``generators`` -- candidate rows (default: minimal generators of the target)
+
+    - ``weighted`` -- use the prescribed multiplicities (default: ``False``)
+
+    EXAMPLES::
+
+        sage: from hyperplane_arrangements import library
+        sage: A, G = library.four_generic_planes()
+        sage: T = A.saito(G)
+        sage: T.check_generalized_saito()['minimal']
+        True
+        sage: T.syzygy_matrix() * T.matrix == 0
+        True
     """
+
+    __hash__ = object.__hash__
 
     def __init__(self, arrangement, generators=None, *, weighted=False):
         if isinstance(arrangement, (_LogarithmicTarget, _ReflexiveModuleTarget)):
@@ -35,24 +57,70 @@ class SaitoCriterion:
         self.matrix = matrix(self.ring, len(rows), self._target.rank, rows)
         self.matrix.set_immutable()
 
+    def _repr_(self):
+        r"""
+        Describe the candidate matrix without computing any minors.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import library
+            sage: A, G = library.four_generic_planes()
+            sage: A.saito(G)
+            Saito criterion for 4 candidates in a module of rank 3
+        """
+        p, rank = self.matrix.dimensions()
+        return f"Saito criterion for {p} candidate{'s' if p != 1 else ''} in a module of rank {rank}"
+
     @classmethod
     def from_module(cls, full_generator_matrix, generators=None):
-        r"""Test candidates in the row span of a full generator matrix over a polynomial ring.
+        r"""
+        Test candidates in the row span of a full generator matrix over a polynomial ring.
 
         For a matrix with r columns over S=K[x_1,...,x_d], verify that its
         row span has rank r and is reflexive, then use the monic gcd of its
         r-minors as the determinantal divisor. The supplied matrix fixes the
         target even when a separate candidate list is given. If generators
         are omitted, use the original rows in their supplied order.
+
+        INPUT:
+
+        - ``full_generator_matrix`` -- full-rank matrix presenting the target by
+          its rows
+
+        - ``generators`` -- candidate rows (default: the given matrix rows)
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import SaitoCriterion
+            sage: R.<x,y> = PolynomialRing(QQ)
+            sage: T = SaitoCriterion.from_module(diagonal_matrix(R, [x,y]))
+            sage: T.generates()
+            True
         """
         return cls(_ReflexiveModuleTarget(full_generator_matrix), generators)
 
     @classmethod
     def from_hypersurface(cls, polynomial, generators=None):
-        """Analyze Der(-log f) for reduced f with nonzero differential on each factor.
+        r"""
+        Analyze Der(-log f) for reduced f with nonzero differential on each factor.
 
         The gcd of f and all its partials checks both conditions over the
         coefficient field, including in positive characteristic.
+
+        INPUT:
+
+        - ``polynomial`` -- nonconstant reduced polynomial
+
+        - ``generators`` -- candidate derivations (default: compute a generating
+          set)
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import SaitoCriterion
+            sage: R.<x,y> = PolynomialRing(QQ)
+            sage: T = SaitoCriterion.from_hypersurface(x*y, [(x,0), (0,y)])
+            sage: T.generates()
+            True
         """
         return cls(_LogarithmicTarget.for_hypersurface(polynomial), generators)
 
@@ -98,11 +166,26 @@ class SaitoCriterion:
         return quotient
 
     def scaled_minors(self, subsets=None, *, signed=False):
-        r"""Return `\det(M_I)/Q` keyed by the retained rows `I`.
+        r"""
+        Return `\det(M_I)/Q` keyed by the retained rows `I`.
 
         Pass an iterable of index subsets to compute only those minors.
         With ``signed=True`` the sign is the parity of the permutation that
         moves the ordered rows of `I` to the front.
+
+        INPUT:
+
+        - ``subsets`` -- iterable of tuples of retained row indices (default: all)
+
+        - ``signed`` -- include the shuffle sign (default: ``False``)
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import library
+            sage: A, G = library.four_generic_planes()
+            sage: T = A.saito(G)
+            sage: T.scaled_minors([(0,1,2)])
+            {(0, 1, 2): x1}
         """
         if subsets is None:
             values = self._minors
@@ -119,7 +202,19 @@ class SaitoCriterion:
         return dict(values)
 
     def cofactors(self):
-        r"""For `p=\ell+1`, return `(-1)^i\det(M_{\hat i})/Q` in omitted-row order."""
+        r"""
+        For `p=\ell+1`, return `(-1)^i\det(M_{\hat i})/Q` in omitted-row order.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import library
+            sage: A, G = library.four_generic_planes()
+            sage: T = A.saito(G)
+            sage: T.cofactors()
+            [0, x2, x0, -x1]
+            sage: vector(T.cofactors()) * T.matrix == 0
+            True
+        """
         p, ell = self.matrix.dimensions()
         if p != ell + 1:
             raise ValueError('cofactors requires ell + 1 generators')
@@ -141,20 +236,49 @@ class SaitoCriterion:
         return self.ring(common / common.lc()) if common else common
 
     def determinantal_divisor(self):
-        r"""Return the candidate span's divisor `q_{SG}=q_M\gcd I_M(G)`, up to a unit."""
+        r"""
+        Return the candidate span's divisor `q_{SG}=q_M\gcd I_M(G)`, up to a unit.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import library
+            sage: A, G = library.four_generic_planes()
+            sage: T = A.saito(G)
+            sage: T.determinantal_divisor() == T.divisor
+            True
+        """
         self._require_membership()
         return self.divisor * self._minor_gcd
 
     def same_reflexive_hull(self):
-        r"""Whether the candidate span has reflexive hull equal to the target."""
+        r"""
+        Whether the candidate span has reflexive hull equal to the target.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import library
+            sage: A, G = library.four_generic_planes()
+            sage: T = A.saito(G)
+            sage: T.same_reflexive_hull()
+            True
+        """
         self._require_membership()
         return self._minor_gcd.is_unit()
 
     def primitive_relation(self):
-        r"""Generator of the relation module of a full-rank list of length `r+1`.
+        r"""
+        Generator of the relation module of a full-rank list of length `r+1`.
 
         Divide the signed cofactors by their monic gcd in the original
         polynomial ring. This applies even when the list fails to generate.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import library
+            sage: A, G = library.four_generic_planes()
+            sage: T = A.saito(G)
+            sage: vector(T.primitive_relation()) * T.matrix == 0
+            True
         """
         coeffs = self.cofactors()
         self._require_membership()
@@ -167,15 +291,50 @@ class SaitoCriterion:
         return self.ring.ideal([g for g in self._minors.values() if g])
 
     def scaled_minor_ideal(self):
-        r"""The ideal generated by all scaled maximal minors."""
+        r"""
+        The ideal generated by all scaled maximal minors.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import library
+            sage: A, G = library.four_generic_planes()
+            sage: T = A.saito(G)
+            sage: T.scaled_minor_ideal() == A.S.ideal(A.v)
+            True
+        """
         return self._ideal
 
     def scaled_minor_ideal_height(self):
-        """Height of the scaled minor ideal, with infinity for the unit ideal."""
+        r"""
+        Height of the scaled minor ideal, with infinity for the unit ideal.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import library
+            sage: A, G = library.four_generic_planes()
+            sage: T = A.saito(G)
+            sage: T.scaled_minor_ideal_height()
+            3
+        """
         return _ideal_height(self._ideal)
 
     def scaled_minor_tensor(self, *, signed=True):
-        """Alternating tensor indexed by omitted rows, with the Hodge-star sign."""
+        r"""
+        Alternating tensor indexed by omitted rows, with the Hodge-star sign.
+
+        INPUT:
+
+        - ``signed`` -- include the sign for moving omitted rows to the front
+          (default: ``True``)
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import library
+            sage: A, G = library.four_generic_planes()
+            sage: T = A.saito(G)
+            sage: T.scaled_minor_tensor()[(3,)]
+            -x1
+        """
         p = self.matrix.nrows()
         result = {}
         for rows, g in self._minors.items():
@@ -184,7 +343,18 @@ class SaitoCriterion:
         return result
 
     def scaled_minor_matrix(self):
-        r"""Antisymmetric matrix of the two-tensor when `p=\ell+2`; its rows annihilate M."""
+        r"""
+        Antisymmetric matrix of the two-tensor when `p=\ell+2`; its rows annihilate M.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import library
+            sage: A, G = library.four_generic_planes()
+            sage: T = A.saito(G)
+            sage: U = A.saito(list(G) + [G[0]])
+            sage: U.scaled_minor_matrix() * U.matrix == 0
+            True
+        """
         p, ell = self.matrix.dimensions()
         if p != ell + 2:
             raise ValueError('scaled_minor_matrix requires p = ell + 2')
@@ -194,7 +364,18 @@ class SaitoCriterion:
         return out
 
     def plucker_relations(self):
-        r"""Evaluate the Grassmann–Plücker quadrics on the alternating tensor."""
+        r"""
+        Evaluate the Grassmann–Plücker quadrics on the alternating tensor.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import library
+            sage: A, G = library.four_generic_planes()
+            sage: T = A.saito(G)
+            sage: U = A.saito(list(G) + [G[0]])
+            sage: set(U.plucker_relations().values()) == {0}
+            True
+        """
         p, ell = self.matrix.dimensions()
         k = p - ell
         if k < 2:
@@ -212,11 +393,31 @@ class SaitoCriterion:
         return relations
 
     def is_plucker_decomposable(self):
-        """Whether all Plücker quadrics vanish."""
+        r"""
+        Whether all Plücker quadrics vanish.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import library
+            sage: A, G = library.four_generic_planes()
+            sage: T = A.saito(G)
+            sage: A.saito(list(G) + [G[1]]).is_plucker_decomposable()
+            True
+        """
         return not any(self.plucker_relations().values())
 
     def generator_degrees(self):
-        """Homogeneous degrees of the candidate rows, in their original order."""
+        r"""
+        Homogeneous degrees of the candidate rows, in their original order.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import library
+            sage: A, G = library.four_generic_planes()
+            sage: T = A.saito(G)
+            sage: T.generator_degrees()
+            [1, 2, 2, 2]
+        """
         degrees = []
         for row in self.matrix.rows():
             polys = [f for f in row if f]
@@ -239,11 +440,35 @@ class SaitoCriterion:
         return relations
 
     def syzygy_matrix(self):
-        """Matrix of relations amongst the given rows, with one relation per row."""
+        r"""
+        Matrix of relations amongst the given rows, with one relation per row.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import library
+            sage: A, G = library.four_generic_planes()
+            sage: T = A.saito(G)
+            sage: T.syzygy_matrix().dimensions()
+            (1, 4)
+        """
         return self._syzygies
 
     def fitting_ideal(self, j):
-        r"""Return `\operatorname{Fitt}_j(SG)=I_{p-j}(N)` for the syzygy matrix N."""
+        r"""
+        Return `\operatorname{Fitt}_j(SG)=I_{p-j}(N)` for the syzygy matrix N.
+
+        INPUT:
+
+        - ``j`` -- integer indexing the Fitting ideal
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import library
+            sage: A, G = library.four_generic_planes()
+            sage: T = A.saito(G)
+            sage: T.fitting_ideal(3) == T.scaled_minor_ideal()
+            True
+        """
         N = self._syzygies
         size = self.matrix.nrows() - index(j)
         if size <= 0:
@@ -253,7 +478,17 @@ class SaitoCriterion:
         return self.ring.ideal(N.minors(size))
 
     def generates(self):
-        """Whether the candidate rows generate exactly the target module."""
+        r"""
+        Whether the candidate rows generate exactly the target module.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import library
+            sage: A, G = library.four_generic_planes()
+            sage: T = A.saito(G)
+            sage: T.generates(), A.saito(G[:3]).generates()
+            (True, False)
+        """
         ell = self.matrix.ncols()
         if not self._rows_in_target or self.matrix.nrows() < ell:
             return False
@@ -264,7 +499,20 @@ class SaitoCriterion:
         return not any(singular_function('reduce')(full, basis, attributes={basis: {'isSB': 1}}))
 
     def generation_defect(self):
-        r"""Krull dimension and vector-space dimension of the quotient of the target by the candidate span."""
+        r"""
+        Krull dimension and vector-space dimension of the quotient of the target by the candidate span.
+
+        OUTPUT: A dictionary with keys ``generates``, ``dimension`` and ``vdim``.
+        The zero quotient has dimension -1.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import library
+            sage: A, G = library.four_generic_planes()
+            sage: T = A.saito(G)
+            sage: T.generation_defect()['dimension']
+            -1
+        """
         self._require_membership()
         ell = self.matrix.ncols()
         if not ell:
@@ -283,12 +531,26 @@ class SaitoCriterion:
         return dict(generates=dim == -1, dimension=dim, vdim=vdim)
 
     def failure_locus_bounds(self, *, check_candidate_pd=False):
-        """Components bounding the support of the quotient of the target by SG.
+        r"""
+        Components bounding the support of the quotient of the target by SG.
 
         The union of lower components is contained in the support, which is
         contained in the union of upper components. When exact is true the
         lower components give the support itself (in particular for r+1 rows).
         For longer lists, check_candidate_pd also tests whether pd(SG) <= 1.
+
+        INPUT:
+
+        - ``check_candidate_pd`` -- test the projective dimension of the candidate
+          span (default: ``False``)
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import library
+            sage: A, G = library.four_generic_planes()
+            sage: T = A.saito(G)
+            sage: T.failure_locus_bounds()['exact']
+            True
         """
         self._require_membership()
         components = self.scaled_minor_components()
@@ -301,7 +563,8 @@ class SaitoCriterion:
         return dict(lower=lower, upper=components, exact=exact)
 
     def check_generalized_saito(self, *, verify=False):
-        r"""Decide generation by `r+1` logarithmic candidates, without a pd assumption.
+        r"""
+        Decide generation by `r+1` logarithmic candidates, without a pd assumption.
 
         The unit ideal or a proper normalised minor ideal of height at least
         three is necessary and sufficient, including for inhomogeneous rows.
@@ -314,6 +577,20 @@ class SaitoCriterion:
         coprimality test applies, ``common_divisor_mod`` represents the monic
         gcd in its hyperplane coordinate ring. Set ``verify=True`` to check
         the theorem independently by module reduction.
+
+        INPUT:
+
+        - ``verify`` -- also compare against the full module in Singular (default:
+          ``False``)
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import library
+            sage: A, G = library.four_generic_planes()
+            sage: T = A.saito(G)
+            sage: report = T.check_generalized_saito(verify=True)
+            sage: report['generates'], report['relation_degree']
+            (True, 3)
         """
         if not self.matrix.ncols():
             raise ValueError('the generation criterion requires positive target rank')
@@ -358,13 +635,27 @@ class SaitoCriterion:
         return result
 
     def unified_saito_diagnostic(self, *, verify=False):
-        r"""Report what normalised minors alone prove about this list in the target.
+        r"""
+        Report what normalised minors alone prove about this list in the target.
 
         The Plücker identities hold for maximal minors by construction.
         Use plucker_relations() to evaluate the quadrics explicitly. For a longer list a
         proper ideal of height at least three leaves generation undecided.
         ``generates_by_minors`` is then ``None``; ``verify`` independently
         compares the candidate span with the full target module.
+
+        INPUT:
+
+        - ``verify`` -- also compare against the full module in Singular (default:
+          ``False``)
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import library
+            sage: A, G = library.four_generic_planes()
+            sage: T = A.saito(G)
+            sage: T.unified_saito_diagnostic()['generates_by_minors']
+            True
         """
         self._require_membership()
         p, ell = self.matrix.dimensions()
@@ -381,7 +672,22 @@ class SaitoCriterion:
         return result
 
     def subset_diagnostics(self, *, verify=False):
-        r"""Summarize the height-three criterion for all sublists of length `\ell+1`."""
+        r"""
+        Summarize the height-three criterion for all sublists of length `\ell+1`.
+
+        INPUT:
+
+        - ``verify`` -- also compare against the full module in Singular (default:
+          ``False``)
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import library
+            sage: A, G = library.four_generic_planes()
+            sage: T = A.saito(G)
+            sage: T.subset_diagnostics()['num_generating']
+            1
+        """
         self._require_membership()
         p, ell = self.matrix.dimensions()
         subsets = []
@@ -397,7 +703,8 @@ class SaitoCriterion:
                     num_actually_generates=sum(r['actually_generates'] for r in reports) if verify else None)
 
     def partial_relation_certificate(self, relations, *, complete=False):
-        r"""Test the partial-relation theorem for `p=\ell+s` candidates.
+        r"""
+        Test the partial-relation theorem for `p=\ell+s` candidates.
 
         Supply the rows of an `(s-1)\times p` relation matrix `B`, including
         the empty list for `s=1`. If both maximal-minor ideals (normalised
@@ -408,6 +715,20 @@ class SaitoCriterion:
         For homogeneous input the report includes the degree of the missing
         relation. With ``complete=True`` a successful report also gives that
         relation as a polynomial vector, in the original candidate order.
+
+        INPUT:
+
+        - ``relations`` -- rows of a partial syzygy matrix
+
+        - ``complete`` -- construct a completion on success (default: ``False``)
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import library
+            sage: A, G = library.four_generic_planes()
+            sage: T = A.saito(G)
+            sage: T.partial_relation_certificate([])['certified']
+            True
         """
         self._require_membership()
         p, ell = self.matrix.dimensions()
@@ -476,7 +797,17 @@ class SaitoCriterion:
         return relation
 
     def scaled_minor_components(self):
-        """Minimal primes of the scaled minor ideal paired with their heights."""
+        r"""
+        Minimal primes of the scaled minor ideal paired with their heights.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import library
+            sage: A, G = library.four_generic_planes()
+            sage: T = A.saito(G)
+            sage: [(P == A.S.ideal(A.v), h) for P, h in T.scaled_minor_components()]
+            [(True, 3)]
+        """
         self._require_membership()
         if self._ideal.is_one():
             return []
@@ -486,13 +817,33 @@ class SaitoCriterion:
         return sorted(primes, key=lambda pair: pair[1])
 
     def nonfree_locus(self):
-        """Components of the target's nonfree locus, using a generating list."""
+        r"""
+        Components of the target's nonfree locus, using a generating list.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import library
+            sage: A, G = library.four_generic_planes()
+            sage: T = A.saito(G)
+            sage: T.nonfree_locus()[0][1]
+            3
+        """
         if not self.generates():
             raise ValueError('nonfree_locus requires a generating list; scaled_minor_components describes this list')
         return self.scaled_minor_components()
 
     def height_bound_diagnostic(self):
-        r"""Compare the height of the nonfree locus with the target's global pd + 2."""
+        r"""
+        Compare the height of the nonfree locus with the target's global pd + 2.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import library
+            sage: A, G = library.four_generic_planes()
+            sage: T = A.saito(G)
+            sage: T.height_bound_diagnostic()['height']
+            3
+        """
         if not self.generates():
             raise ValueError('the height–pd comparison requires a generating list')
         pd = self._target_pd()
@@ -505,7 +856,17 @@ class SaitoCriterion:
                     ok=height >= pd+2, num_generators=self.matrix.nrows(), degrees=degrees)
 
     def local_height_pd_report(self):
-        """Compare the global height bound with the bounds at each minimal prime."""
+        r"""
+        Compare the global height bound with the bounds at each minimal prime.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import library
+            sage: A, G = library.four_generic_planes()
+            sage: T = A.saito(G)
+            sage: T.local_height_pd_report()['local_bound_holds']
+            True
+        """
         global_report = self.height_bound_diagnostic()
         components = []
         for prime, height in self.scaled_minor_components():
@@ -516,7 +877,17 @@ class SaitoCriterion:
                     components=components, local_bound_holds=all(r['ok'] for r in components))
 
     def check_normalized_hilbert_burch(self):
-        """Compare complementary minors of the coefficient and syzygy matrices."""
+        r"""
+        Compare complementary minors of the coefficient and syzygy matrices.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import library
+            sage: A, G = library.four_generic_planes()
+            sage: T = A.saito(G)
+            sage: T.check_normalized_hilbert_burch()['minors_match']
+            True
+        """
         p, ell = self.matrix.dimensions()
         s = p - ell
         if s < 1:

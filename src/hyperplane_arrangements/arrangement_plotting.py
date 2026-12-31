@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from itertools import combinations
+from itertools import combinations, product
+from math import atan2
 from typing import Iterable, Sequence, Tuple
 
 
@@ -183,6 +184,77 @@ def plot_solution(sol, margin: float = 1.0, title: str | None = None, *, ax=None
             ax.plot(*zip(*segment), alpha=0.7)
     ax.set(xlim=xlim, ylim=ylim, title=title or f"Chambers = {sol.regions}", aspect="equal")
     ax.grid(True, linestyle=":", alpha=0.3)
+    return ax
+
+
+def _box_section(edges, normal, offset):
+    """Vertices of a plane section, including limiting point and edge sections."""
+    points = set()
+    for u, v in edges:
+        a = sum(x*y for x, y in zip(u, normal)) - offset
+        b = sum(x*y for x, y in zip(v, normal)) - offset
+        if not a:
+            points.add(u)
+        if not b:
+            points.add(v)
+        if a*b < 0:
+            points.add(tuple((a*y - b*x)/(a-b) for x, y in zip(u, v)))
+    if len(points) <= 2:
+        return sorted(points)
+    # Drop the coordinate with largest normal coefficient. This projection
+    # is injective on the plane. Only angular ordering needs floating point.
+    axis = max(range(3), key=lambda i: abs(normal[i]))
+    i, j = (k for k in range(3) if k != axis)
+    x = sum(p[i] for p in points)/len(points)
+    y = sum(p[j] for p in points)/len(points)
+    return sorted(points, key=lambda p: atan2(p[j]-y, p[i]-x))
+
+
+def plot_box_sections(normals, offsets_by_dir, *, box=((0, 1),)*3, ax=None):
+    """Clip rational affine planes to a 3D box and mark incident corners.
+
+    Supply three (low, high) intervals in coordinate order. Intersections,
+    including isolated vertices and entire edges, are computed exactly.
+    Pass a Matplotlib 3D axis to choose the view. Returns the axis.
+    """
+    from matplotlib import pyplot as plt
+    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+    from .chambers import _equations, as_fraction
+
+    box = tuple(tuple(map(as_fraction, interval)) for interval in box)
+    if len(box) != 3 or any(len(b) != 2 or b[0] >= b[1] for b in box):
+        raise ValueError("box must have three strictly increasing intervals")
+    corners = tuple(product(*box))
+    edges = [(u, v) for u, v in combinations(corners, 2)
+             if sum(a != b for a, b in zip(u, v)) == 1]
+    equations = _equations([tuple(row) for row in normals], list(offsets_by_dir),
+                           3, deduplicate=True)
+    if ax is None:
+        ax = plt.figure(figsize=(5, 5)).add_subplot(projection="3d")
+        ax.view_init(elev=17, azim=-35)
+    ax.set_proj_type("ortho")
+    ax.set_box_aspect(tuple(float(b-a) for a, b in box))
+    xlim, ylim, zlim = (tuple(map(float, interval)) for interval in box)
+    ax.set(xlim=xlim, ylim=ylim, zlim=zlim)
+    ax.set_axis_off()
+    for u, v in edges:
+        ax.plot(*zip(map(float, u), map(float, v)), color="#778798", lw=1.2)
+
+    colors = ("#007a80", "#c95423", "#6253aa", "#428c46", "#ad3975")
+    hits = {}
+    for i, (_, _, normal, offset) in enumerate(equations):
+        polygon = _box_section(edges, normal, offset)
+        color = colors[i % len(colors)]
+        hits.update((p, color) for p in polygon if p in corners)
+        vertices = [tuple(map(float, p)) for p in polygon]
+        if len(vertices) >= 3:
+            ax.add_collection3d(Poly3DCollection([vertices], facecolors=color,
+                                                 edgecolors=color, alpha=0.24, linewidths=1.8))
+        elif len(vertices) == 2:
+            ax.plot(*zip(*vertices), color=color, lw=2.5)
+    for point in corners:
+        ax.scatter(*map(float, point), color=hits.get(point, "#bac4cd"), depthshade=False,
+                   s=72 if point in hits else 24, edgecolors="white", linewidths=0.9)
     return ax
 
 

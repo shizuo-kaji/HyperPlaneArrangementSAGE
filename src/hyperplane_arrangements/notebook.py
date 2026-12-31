@@ -39,7 +39,7 @@ def latex_show():
     """
     import sage.misc.latex as sage_latex
     from IPython.display import Math, display
-    from sage.all import show as sage_show
+    from sage.repl.rich_output.pretty_print import show as sage_show
 
     def show(*args, **kwargs):
         for expr in args:

@@ -1,14 +1,17 @@
 """Exact rational geometry for affine hyperplanes written as a·x = c.
 
-The chamber counter uses crossing multiplicities in the plane and the Möbius
-function of the intersection flats in other dimensions.
+Counting uses deletion–restriction on primitive integer equations, terminating
+with a planar sweep. The independent flat-poset implementation is also useful
+for recovering the actual intersections and checking small examples.
 """
 from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
 from fractions import Fraction
+from functools import lru_cache
 from math import gcd, lcm
+from numbers import Rational, Real
 from operator import index
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -18,9 +21,17 @@ ZERO, ONE = Fraction(0), Fraction(1)
 
 
 def as_fraction(value) -> Fraction:
-    """Convert a Python or Sage rational, including Fractions wrapping Sage integers."""
-    if type(value) is Fraction and isinstance(value.numerator, int):
+    """Convert an exact scalar, including Fractions wrapping Sage integers."""
+    if type(value) is int:
+        return Fraction(value)
+    if (type(value) is Fraction and type(value.numerator) is int
+            and type(value.denominator) is int):
         return value
+    # Python 3.14's Fraction also accepts inexact Sage and NumPy scalars
+    # exposing as_integer_ratio(). Converting those implicitly changes
+    # incidences such as 0.1 + 0.2 = 0.3.
+    if isinstance(value, bool) or (isinstance(value, Real) and not isinstance(value, Rational)):
+        raise TypeError("expected an exact rational, use Fraction for nonintegral values")
     num, den = getattr(value, "numerator", None), getattr(value, "denominator", None)
     if num is not None and den is not None:
         return Fraction(index(num() if callable(num) else num),
@@ -102,10 +113,25 @@ def line_intersection(n1, c1, n2, c2):
 def _line_data(normals, offsets_by_dir, *, deduplicate=False):
     """Index planar lines and clear denominators for integer incidence calculations."""
     entries, equations = [], []
-    for i, offset, (a, b), c in _equations(normals, offsets_by_dir, 2, deduplicate=deduplicate):
+    for i, offset, direction, c in _equations(normals, offsets_by_dir, 2, deduplicate=deduplicate):
         entries.append((i, offset))
-        equations.append((a*c.denominator, b*c.denominator, c.numerator))
+        equations.append(_integer_equation(direction, c))
     return entries, equations
+
+
+def _integer_equation(direction, c):
+    """Clear a rational right-hand side for an already primitive direction."""
+    if c.denominator == 1:
+        return direction + (c.numerator,)
+    return tuple(x*c.denominator for x in direction) + (c.numerator,)
+
+
+def _primitive(row):
+    """Canonical integer multiple of a nonzero integer row, up to sign."""
+    g = gcd(*row)
+    if next(x for x in row if x) < 0:
+        g = -g
+    return row if g == 1 else tuple(x // g for x in row)
 
 
 def _point_masks(equations):
@@ -127,12 +153,13 @@ def _point_masks(equations):
 
 
 def intersection_multiplicities(
-    normals: Tuple[Normal, ...],
-    offsets_by_dir: Tuple[Tuple[Fraction, ...], ...],
+    normals: Iterable[Normal],
+    offsets_by_dir: Iterable[Iterable[Fraction]],
 ) -> Dict[int, int]:
     r"""Return ``{k: p_k}`` where ``p_k`` is the number of points at which
     exactly ``k`` lines meet (``k >= 2``)."""
-    _, equations = _line_data(normals, offsets_by_dir, deduplicate=True)
+    _, equations = _line_data([tuple(row) for row in normals], list(offsets_by_dir),
+                              deduplicate=True)
     point_masks = _point_masks(equations)
     return dict(Counter(mask.bit_count() for mask in point_masks))
 
@@ -171,46 +198,141 @@ def _dot(a: Sequence, b: Sequence) -> Fraction:
 
 
 # --------------------------------------------------------------------------- #
-# Exact rational linear algebra: flats as RREF of an augmented system
+# Exact linear algebra: reduced rows with positive, possibly nonunit pivots
 # --------------------------------------------------------------------------- #
 
-FlatKey = Tuple[Tuple[Fraction, ...], ...]
+_Basis = tuple[tuple[int, tuple[int, ...]], ...]
 
 
 def _pivot(row):
     return next(i for i, value in enumerate(row) if value)
 
 
-def _intersect(key: FlatKey, equation: Tuple[Fraction, ...]) -> Optional[FlatKey]:
-    """Add one equation to an already reduced system [N | b]."""
-    row = list(equation)
-    pivots = []
-    for existing in key:
-        p = _pivot(existing)
-        pivots.append(p)
-        factor = row[p]
-        if factor:
-            row = [x - factor*y for x, y in zip(row, existing)]
-    p = next((i for i, value in enumerate(row[:-1]) if value), None)
-    if p is None:
-        return None if row[-1] else key
+def _eliminate(row, pivot, p):
+    a, b = pivot[p], row[p]
+    g = gcd(a, b)
+    a, b = a // g, b // g
+    return tuple(a*x - b*y for x, y in zip(row, pivot))
 
-    new_row = tuple(value / row[p] for value in row)
-    result = [tuple(x - existing[p]*y for x, y in zip(existing, new_row))
-              if existing[p] else existing for existing in key]
-    position = sum(q < p for q in pivots)
-    result.insert(position, new_row)
+
+def _reduce(basis, row):
+    """Eliminate the pivot columns, retaining an integer multiple of the result."""
+    for p, pivot in basis:
+        if row[p]:
+            row = _eliminate(row, pivot, p)
+    return row
+
+
+def _extend(basis: _Basis, reduced: tuple[int, ...]) -> _Basis:
+    """Adjoin a nonzero reduced row. Primitive scaling makes the key canonical."""
+    p = _pivot(reduced)
+    new = _primitive(reduced)
+    result = [(q, _primitive(_eliminate(row, new, p))) if row[p] else (q, row)
+              for q, row in basis]
+    result.insert(sum(q < p for q, _ in basis), (p, new))
     return tuple(result)
+
+
+def _direction_factors(normals):
+    """Split the evaluation map into independent coordinate blocks.
+
+    Row reduction of the transpose preserves the image of x -> (a_i·x)_i.
+    Thus offsets stay in their original scale, even for nonessential inputs.
+    Each block gives the input indices and the corresponding shorter normals.
+    """
+    basis = ()
+    for column in zip(*normals):
+        reduced = _reduce(basis, column)
+        if any(reduced):
+            basis = _extend(basis, reduced)
+
+    blocks = []
+    for _, row in basis:
+        support = {j for j, a in enumerate(row) if a}
+        columns = [row]
+        separate = []
+        for indices, other in blocks:
+            if support.isdisjoint(indices):
+                separate.append((indices, other))
+            else:
+                support.update(indices)
+                columns.extend(other)
+        blocks = separate + [(support, columns)]
+    for support, columns in blocks:
+        indices = tuple(sorted(support))
+        yield indices, tuple(tuple(row[i] for row in columns) for i in indices)
+
+
+def _circuit_relation(normals):
+    """Primitive dependency of a minimally dependent set of directions."""
+    d, n = len(normals[0]), len(normals)
+    basis = ()
+    for i, a in enumerate(normals):
+        row = a + tuple(int(i == j) for j in range(n))
+        reduced = _reduce(basis, row)
+        if not any(reduced[:d]):
+            return _primitive(reduced[d:])
+        basis += ((_pivot(reduced), _primitive(reduced)),)
+    raise ValueError("expected a dependent set")
+
+
+def _intersect(key: _Basis, equation: tuple[int, ...]) -> Optional[_Basis]:
+    """Insert an integer equation in the reduced augmented system [N | b]."""
+    row = _reduce(key, equation)
+    if not any(row[:-1]):
+        return None if row[-1] else key
+    return _extend(key, row)
+
+
+def _constant_offset(key, normal):
+    """Return the constant value of normal·x on this flat, or None if it varies."""
+    # In a reduced system the pivot columns determine the unique possible
+    # linear combination of rows for this normal. Clear its denominators once.
+    if not key:
+        return None
+    scale = lcm(*(row[p] for p, row in key if normal[p]))
+    terms = [(normal[p] * (scale // row[p]), row) for p, row in key if normal[p]]
+    if len(key) < len(normal):
+        pivots = {p for p, _ in key}
+        for j, x in enumerate(normal):
+            if j not in pivots and sum(a*row[j] for a, row in terms) != scale*x:
+                return None
+    return Fraction(sum(a*row[-1] for a, row in terms), scale)
 
 
 @dataclass(frozen=True)
 class Flat:
-    """A nonempty affine flat = solution set of ``N x = b``, in canonical form.
+    r"""
+    A nonempty affine flat in rational coordinates.
 
-    ``key`` is the tuple of RREF rows (each ``length ell + 1``) and is the exact
-    de-duplication key: two systems define the same flat iff their keys match.
-    ``rank`` is the codimension; ``witness`` is a particular point;
-    ``hull`` is a basis of the flat's direction space (so ``dim = ell - rank``).
+    INPUT:
+
+    - ``key`` -- tuple of nonzero rows of the reduced row echelon form
+      of `[N\mid b]` for a defining system `Nx=b`
+
+    - ``rank`` -- codimension of the flat
+
+    - ``witness`` -- one point on the flat
+
+    - ``hull`` -- a basis of its direction space
+
+    The flat consists of the translates of ``witness`` by linear
+    combinations of the vectors in ``hull``. The key determines the
+    flat within its ambient space. Coordinates are Python
+    ``fractions.Fraction`` values.
+
+    EXAMPLES:
+
+    The intersection of `x+y=3` with `z=2` is a line::
+
+        sage: import hyperplane_arrangements.chambers as ch
+        sage: a = [(1, 1, 0), (0, 0, 1)]
+        sage: flats = ch.build_flats(a, [(3,), (2,)])
+        sage: line, = [F for F in flats if F.rank == 2]
+        sage: tuple(map(QQ, line.witness))
+        (3, 0, 2)
+        sage: [tuple(map(QQ, v)) for v in line.hull]
+        [(-1, 1, 0)]
     """
     key: Tuple[Tuple[Fraction, ...], ...]
     rank: int
@@ -218,8 +340,9 @@ class Flat:
     hull: Tuple[Point, ...]
 
 
-def _as_flat(key: FlatKey, ell: int) -> Flat:
-    pivots = [_pivot(row) for row in key]
+def _as_flat(basis: _Basis, ell: int) -> Flat:
+    pivots = [p for p, _ in basis]
+    key = tuple(tuple(Fraction(x, row[p]) for x in row) for p, row in basis)
     witness = [ZERO] * ell
     for p, row in zip(pivots, key):
         witness[p] = row[-1]
@@ -234,32 +357,80 @@ def _as_flat(key: FlatKey, ell: int) -> Flat:
     return Flat(key=key, rank=len(key), witness=tuple(witness), hull=tuple(hull))
 
 
-def _insert_plane(weights, equation):
-    """Update the Möbius weights for a single deletion–restriction step.
+def _section_weights(weights, equation):
+    """Möbius weights on a new plane, computed from positive-dimensional flats.
 
-    In the subset expansion of the characteristic polynomial each old subset
-    contributes its old sign at F. Adjoining the new plane contributes the
-    opposite sign at its intersection with F, if nonempty. Grouping by flat
-    gives its new Möbius weight, including when many intersections coincide.
+    In the subset expansion, intersecting an old flat F with the new plane H
+    contributes -mu(F). For F contained in H this cancels its old coefficient.
+    Thus overwrite (rather than increment) weights on H using only proper
+    cuts. Every old F in H is hit: remove from a basis of F one equation with
+    nonzero coefficient in the expression for H and intersect with H instead.
     """
-    updated = weights.copy()
+    hits = {}
+    dimension = len(equation) - 1
     for key, weight in weights.items():
+        if len(key) == dimension:
+            continue
         section = _intersect(key, equation)
-        if section is not None:
-            updated[section] = updated.get(section, 0) - weight
-    return updated
+        if section is not None and section is not key:
+            hits[section] = hits.get(section, 0) - weight
+    return hits
+
+
+def _insert_plane(weights, equation):
+    """Extend the parent's weights without changing the other DFS branches."""
+    return weights | _section_weights(weights, equation)
 
 
 def _weighted_flats(normals, offsets_by_dir, ell):
     weights = {(): 1}
+    positive = {(): 1}
     for _, _, direction, c in _equations(normals, offsets_by_dir, ell, deduplicate=True):
-        equation = (*map(Fraction, direction), c)
-        weights = _insert_plane(weights, equation)
+        hits = _section_weights(positive, _integer_equation(direction, c))
+        weights.update(hits)
+        positive.update((k, w) for k, w in hits.items() if len(k) < ell)
     return weights
 
 
 def build_flats(normals, offsets_by_dir, ell: Optional[int] = None) -> List[Flat]:
-    """Enumerate all nonempty flats, including the ambient space, by plane insertion."""
+    r"""
+    List all nonempty intersections, including the ambient space.
+
+    INPUT:
+
+    - ``normals``, ``offsets_by_dir`` -- rational normals and offsets as
+      in :func:`chamber_count`
+
+    - ``ell`` -- optional ambient dimension, inferred from the normals
+      when possible and otherwise zero
+
+    OUTPUT:
+
+    A list of :class:`Flat` objects. A flat of rank `r` has codimension
+    `r`. Use :func:`mobius_chamber_count` on the complete list to recover
+    the number of chambers.
+
+    ALGORITHM:
+
+    Insert one hyperplane at a time. Intersect it with the existing
+    positive-dimensional flats and identify equal intersections using
+    the reduced row echelon forms of their augmented equation matrices.
+
+    EXAMPLES:
+
+    Three concurrent lines have just one rank-two flat::
+
+        sage: import hyperplane_arrangements.chambers as ch
+        sage: normals = [(1, 0), (0, 1), (1, 1)]
+        sage: flats = ch.build_flats(normals, [(1,), (2,), (3,)])
+        sage: sorted(F.rank for F in flats)
+        [0, 1, 1, 1, 2]
+        sage: point, = [F for F in flats if F.rank == 2]
+        sage: tuple(map(QQ, point.witness))
+        (1, 2)
+        sage: ch.mobius_chamber_count(flats)
+        6
+    """
     normals = [tuple(a) for a in normals]
     if ell is None:
         ell = len(normals[0]) if normals else 0
@@ -268,58 +439,391 @@ def build_flats(normals, offsets_by_dir, ell: Optional[int] = None) -> List[Flat
     return [_as_flat(key, ell) for key in weights]
 
 
-def _flat_contains_flat(F: Flat, G: Flat, ell: int) -> bool:
-    """``True`` iff ``sol(G) subset sol(F)`` -- every equation of ``F`` holds on ``G``."""
-    for row in F.key:
-        normal = row[:ell]
-        rhs = row[ell]
-        if _dot(normal, G.witness) != rhs:
-            return False
-        for d in G.hull:
-            if _dot(normal, d) != 0:
-                return False
-    return True
+def _clear_denominators(row):
+    scale = lcm(*(x.denominator for x in row))
+    return tuple(x.numerator * (scale // x.denominator) for x in row)
 
 
-def mobius_chamber_count(flats: Sequence[Flat], ell: int) -> int:
-    r"""Number of regions via Zaslavsky: ``r = sum_F |mu(0hat, F)|``.
-
-    ``mu`` is the Moebius function of the intersection poset ordered by reverse
-    inclusion of solution sets (bottom ``0hat = R^ell``).  Holds for affine
-    arrangements; counts bounded and unbounded regions together.
-    """
-    # Every arrangement flat is an intersection of its containing planes.
-    # Hence reverse inclusion is ordinary subset inclusion of the plane IDs.
-    planes = [F for F in flats if F.rank == 1]
-    signatures = [sum(1 << i for i, H in enumerate(planes) if _flat_contains_flat(H, F, ell))
-                  for F in flats]
-    order = sorted(range(len(flats)), key=lambda i: flats[i].rank)
-    mu = [0] * len(flats)
-    for idx in order:
-        F = flats[idx]
-        if F.rank == 0:
-            mu[idx] = 1
+def _carrier_mask(planes, flat):
+    """Plane incidence via a point and directions, independently of elimination."""
+    point = _clear_denominators(flat.witness + (-ONE,))
+    hull = [_clear_denominators(v) for v in flat.hull]
+    mask = 0
+    for i, row in enumerate(planes):
+        if sum(a*x for a, x in zip(row, point)):
             continue
-        for j in order:
-            if flats[j].rank >= F.rank:
+        if all(not sum(a*x for a, x in zip(row[:-1], v)) for v in hull):
+            mask |= 1 << i
+    return mask
+
+
+def mobius_chamber_count(flats: Sequence[Flat], ell: Optional[int] = None) -> int:
+    r"""
+    Count chambers by summing absolute Möbius values over the flats.
+
+    INPUT:
+
+    - ``flats`` -- complete list from :func:`build_flats` in any order,
+      including the ambient space exactly once
+
+    - ``ell`` -- optional ambient dimension, inferred from a witness
+      point if omitted
+
+    OUTPUT:
+
+    The number of regions, bounded and unbounded. The routine checks
+    dimensions and duplicate keys. The caller must supply every flat.
+
+    ALGORITHM:
+
+    Order the flats by reverse inclusion, with minimum `\hat 0=\RR^\ell`.
+    Determine incidences by testing which hyperplanes contain each flat's
+    witness and direction space. Compute weights one rank at a time and
+    apply Zaslavsky's formula `\sum_F|\mu(\hat 0,F)|`.
+
+    EXAMPLES::
+
+        sage: import hyperplane_arrangements.chambers as ch
+        sage: normals = [(1, 0), (0, 1), (1, -2)]
+        sage: offsets = [(2,), (0, 1), (0, 2)]
+        sage: flats = ch.build_flats(normals, offsets)
+        sage: ch.mobius_chamber_count(flats[::-1])
+        12
+        sage: count = ch.chamber_count(normals, offsets)
+        sage: count == ch.mobius_chamber_count(flats)
+        True
+
+    TESTS::
+
+        sage: import hyperplane_arrangements.chambers as ch
+        sage: ch.mobius_chamber_count([])
+        Traceback (most recent call last):
+        ...
+        ValueError: the list of flats must include the ambient space
+    """
+    flats = tuple(flats)
+    if not flats or not any(f.rank == 0 for f in flats):
+        raise ValueError("the list of flats must include the ambient space")
+    ell = len(flats[0].witness) if ell is None else _integer(ell, "ambient dimension")
+    if any(len(f.witness) != ell or f.rank != len(f.key) or len(f.hull) != ell - f.rank
+           or any(len(row) != ell + 1 for row in f.key)
+           or any(len(v) != ell for v in f.hull) for f in flats):
+        raise ValueError("flat dimensions do not match the ambient dimension")
+    if len({f.key for f in flats}) != len(flats):
+        raise ValueError("duplicate flats")
+
+    planes = [_clear_denominators(f.key[0]) for f in flats if f.rank == 1]
+    layers = [set() for _ in range(max(f.rank for f in flats) + 1)]
+    for flat in flats:
+        if flat.rank >= 2:
+            mask = _carrier_mask(planes, flat)
+            if mask.bit_count() < flat.rank or mask in layers[flat.rank]:
+                raise ValueError("inconsistent flat incidences")
+            layers[flat.rank].add(mask)
+
+    # In [ambient,F], fix one atom H. By the coatom form of Weisner's
+    # identity, |mu(F)| is the sum of |mu(G)| over the previous rank below
+    # F that omit H. A Boolean interval has just one such G and weight 1.
+    previous = {1 << i: 1 for i in range(len(planes))}
+    total = 1 + len(planes)
+    for rank, layer in enumerate(layers[2:], 2):
+        current = {}
+        for mask in layer:
+            if mask.bit_count() == rank:
+                current[mask] = 1
+            else:
+                allowed = mask & (mask - 1)
+                current[mask] = sum(w for s, w in previous.items() if s & allowed == s)
+        total += sum(current.values())
+        previous = current
+    return total
+
+
+@dataclass(frozen=True)
+class ChamberProfile:
+    r"""
+    Characteristic polynomial and chamber counts in the ambient space.
+
+    INPUT:
+
+    - ``coefficients`` -- signed coefficients of `\chi(t)` in descending
+      order, starting with the coefficient of `t^\ell` and ending with
+      the constant term
+
+    The attribute ``dimension`` is the ambient dimension `\ell`, and
+    ``rank`` is the rank `r` of the normals. The number of ``regions`` is
+    `(-1)^\ell\chi(-1)`. The number ``relatively_bounded_regions`` is
+    `(-1)^r\chi(1)`, counting regions bounded after quotienting by all
+    directions parallel to every hyperplane. The attribute
+    ``bounded_regions`` counts regions bounded before taking the quotient.
+
+    EXAMPLES:
+
+    Three parallel lines bound two strips. Each becomes a bounded interval
+    in the one-dimensional quotient::
+
+        sage: import hyperplane_arrangements.chambers as ch
+        sage: p = ch.chamber_profile([(1, 0)], [(0, 1, 2)])
+        sage: p.dimension, p.rank, p.coefficients
+        (2, 1, (1, -3, 0))
+        sage: p.regions, p.bounded_regions, p.relatively_bounded_regions
+        (4, 0, 2)
+    """
+    coefficients: tuple[int, ...]
+
+    @property
+    def dimension(self) -> int:
+        return len(self.coefficients) - 1
+
+    @property
+    def rank(self) -> int:
+        return max(i for i, c in enumerate(self.coefficients) if c)
+
+    @property
+    def regions(self) -> int:
+        return sum(map(abs, self.coefficients))
+
+    @property
+    def relatively_bounded_regions(self) -> int:
+        return (-1)**self.rank * sum(self.coefficients)
+
+    @property
+    def bounded_regions(self) -> int:
+        return self.relatively_bounded_regions if self.rank == self.dimension else 0
+
+
+def _crossing_weight(equations):
+    """Sum m-1 over all crossings, storing only points on the current line."""
+    weight = 0
+    first = 0
+    for j, (d, e, f) in enumerate(equations):
+        # A whole run of parallel lines has no internal crossings. The
+        # determinant also handles different cleared denominators in a run.
+        if j and d*equations[j-1][1] != e*equations[j-1][0]:
+            first = j
+        # The x coordinate separates points on a nonvertical line. On a
+        # vertical line use y instead. Reduce fractions only up to sign.
+        points = set()
+        for i in range(first):
+            a, b, c = equations[i]
+            z = a*e - b*d
+            if z:
+                value = c*e - b*f if e else a*f - c*d
+                g = gcd(value, z) if z > 0 else -gcd(value, z)
+                points.add((value // g, z // g))
+        weight += len(points)
+    return weight
+
+
+def _restriction(equations, end, wall):
+    """Restrict the prefix before the current parallel family to one wall."""
+    p = _pivot(wall)
+    a = wall[p]
+    tail = wall[:p] + wall[p+1:]
+    section = {}
+    for i in range(end):
+        row = equations[i]
+        b = row[p]
+        other = row[:p] + row[p+1:]
+        if b:
+            other = tuple(a*x - b*y for x, y in zip(other, tail))
+            if not any(other[:-1]):       # parallel, distinct planes
+                continue
+            other = _primitive(other)
+        section[other] = None            # several planes may leave the same trace
+    return tuple(section)
+
+
+def _multiply(left, right):
+    """Multiply polynomials given by their descending coefficients."""
+    result = [0] * (len(left) + len(right) - 1)
+    for i, a in enumerate(left):
+        for j, b in enumerate(right):
+            result[i+j] += a*b
+    return tuple(result)
+
+
+def _circuit_polynomial(rows, groups):
+    """Count consistent full tuples by matching two tables of weighted sums."""
+    relation = _circuit_relation(rows)
+    scale = lcm(*(c.denominator for group in groups for c in group))
+    sums = [Counter({0: 1}), Counter({0: 1})]
+    coefficients = (1,)
+    ordered = sorted(zip(relation, groups), key=lambda item: -len(item[1]))
+    for i, (a, group) in enumerate(ordered):
+        coefficients = _multiply(coefficients, (1, -len(group)))
+        values = [a*c.numerator*(scale // c.denominator) for c in group]
+        side = int(len(sums[0]) > len(sums[1]))
+        if i == len(ordered) - 1:
+            # Stream the final convolution directly into the other table.
+            # In the three-direction case this keeps storage linear even
+            # when all pair sums are distinct.
+            lookup = sums[1-side].get
+            hits = sum(frequency * lookup(-s-v, 0)
+                       for s, frequency in sums[side].items() for v in values)
+            break
+        updated = Counter()
+        for s, frequency in sums[side].items():
+            for v in values:
+                updated[s+v] += frequency
+        sums[side] = updated
+    # Every proper subfamily is independent. Drop the formal full-family
+    # term, then include each consistent full tuple at rank len(rows)-1.
+    return coefficients[:-2] + (coefficients[-2] + (-1)**len(rows) * hits,)
+
+
+def _characteristic(equations, dimension):
+    """Descending coefficients via chi(A + H) = chi(A) - chi(A restricted to H)."""
+    # Keep the cache local to the computation. Parallel families often give
+    # identical sections. Do not retain the whole tree of once-used sections.
+    @lru_cache(maxsize=256)
+    def visit(rows, d):
+        if not rows:
+            return (1,) + (0,) * d
+        if d == 2:
+            return (1, -len(rows), _crossing_weight(rows))
+        if d <= 1:
+            return (1, -len(rows)) if d else (1,)
+        # Avoid exponential recursion on products such as a rotated grid.
+        # In low dimension the short direct sweep is cheaper than factoring.
+        if d >= 5:
+            blocks = list(_direction_factors(tuple(row[:-1] for row in rows)))
+            if len(blocks) > 1 or len(blocks[0][1][0]) < d:
+                result = (1,)
+                for indices, normals in blocks:
+                    factor = tuple(_primitive(a + (rows[i][-1],))
+                                   for i, a in zip(indices, normals))
+                    result = _multiply(result, visit(factor, len(normals[0])))
+                return result + (0,) * (d + 1 - len(result))
+        coefficients = [1, -len(rows)] + [0] * (d - 1)
+        first = 0
+        for j in range(1, len(rows)):
+            wall = rows[j]
+            prev = rows[j-1]
+            if prev[:-1] != wall[:-1]:
+                p = _pivot(wall)
+                if not prev[p] or any(prev[p]*wall[i] != wall[p]*prev[i] for i in range(d)):
+                    first = j
+            if not first:
+                continue
+            section = _restriction(rows, first, wall)
+            if section:
+                for k, value in enumerate(visit(section, d-1)[1:], 2):
+                    coefficients[k] -= value
+        return tuple(coefficients)
+
+    try:
+        return visit(equations, dimension)
+    finally:
+        visit.cache_clear()
+
+
+def chamber_profile(normals, offsets_by_dir, *, ell=None) -> ChamberProfile:
+    r"""
+    Compute the characteristic polynomial and real chamber counts.
+
+    INPUT:
+
+    - ``normals``, ``offsets_by_dir`` -- rational normals and offsets as
+      in :func:`chamber_count`. Each equation `a\cdot x=c` uses the
+      supplied scale.
+
+    - ``ell`` -- optional ambient dimension. It defaults to the length of
+      the first normal, or zero for an empty input.
+
+    OUTPUT:
+
+    A :class:`ChamberProfile` with descending signed coefficients,
+    including trailing zeros for nonessential arrangements.
+
+    ALGORITHM:
+
+    Merge coincident hyperplanes. For independent products of parallel
+    classes and circuits, multiply the characteristic polynomials of the
+    factors. In a circuit, match weighted sums of offsets to count the
+    concurrent choices of one plane per direction. The general algorithm
+    uses deletion and restriction, counting distinct crossings along
+    successive lines in the plane.
+
+    EXAMPLES::
+
+        sage: import hyperplane_arrangements.chambers as ch
+        sage: normals = [(1, 0), (0, 1), (1, -2)]
+        sage: offsets = [(2,), (0, 1), (0, 2)]
+        sage: p = ch.chamber_profile(normals, offsets)
+        sage: p.coefficients, p.regions, p.bounded_regions
+        ((1, -5, 6), 12, 2)
+        sage: ch.chamber_profile([], [], ell=3).coefficients
+        (1, 0, 0, 0)
+    """
+    normals = [tuple(row) for row in normals]
+    if ell is None:
+        ell = len(normals[0]) if normals else 0
+    ell = _integer(ell, "ambient dimension")
+    families = {}
+    for _, _, row, c in _equations(normals, list(offsets_by_dir), ell, deduplicate=True):
+        families.setdefault(row, []).append(c)
+    if 2 * len(families) <= 3 * ell:
+        # A circuit of distinct directions has rank r >= 2 and therefore
+        # at most 3r/2 directions. This covers products of circuits and grids.
+        groups = list(families.values())
+        result = (1,)
+        for ids, rows in _direction_factors(tuple(families)):
+            if len(ids) == 1:
+                part = (1, -len(groups[ids[0]]))
+            elif len(ids) == len(rows[0]) + 1:
+                part = _circuit_polynomial(rows, [groups[i] for i in ids])
+            else:
                 break
-            if signatures[j] & signatures[idx] == signatures[j]:
-                mu[idx] -= mu[j]
-    return sum(abs(v) for v in mu)
+            result = _multiply(result, part)
+        else:
+            return ChamberProfile(result + (0,) * (ell + 1 - len(result)))
+    equations = tuple(_integer_equation(row, c) for row, group in families.items() for c in group)
+    return ChamberProfile(_characteristic(equations, ell))
 
 
 def chamber_count(normals, offsets_by_dir) -> int:
-    """Count the chambers cut by rational affine hyperplanes in any dimension.
+    r"""
+    Count the regions of a rational affine hyperplane arrangement.
 
-    Rescalings of the same equation count once. In the plane each crossing of
-    multiplicity m contributes m-1 to 1 + the number of lines. Otherwise
-    sum the absolute Möbius weights of the intersection flats.
+    INPUT:
+
+    - ``normals`` -- iterable of nonzero rational vectors of the same
+      length `\ell`
+
+    - ``offsets_by_dir`` -- one iterable of rational offsets per normal.
+      The offset `c` for a supplied normal `a` denotes `a\cdot x=c`.
+      Negative and nonprimitive normals retain their input scale.
+
+    OUTPUT:
+
+    The number of connected components of the complement in `\RR^\ell`,
+    including unbounded regions. Coincident equations count once.
+    Use :func:`chamber_profile` for bounded counts and the characteristic
+    polynomial.
+
+    EXAMPLES:
+
+    Two vertical lines, two horizontal lines and one diagonal can give
+    different counts as the diagonal moves::
+
+        sage: import hyperplane_arrangements.chambers as ch
+        sage: a = [(1, 0), (0, 1), (1, -1)]
+        sage: [ch.chamber_count(a, [(0, 1), (0, 1), (c,)]) for c in (0, 1, 2)]
+        [12, 13, 14]
+
+    Both equations below describe `x=1/2`. Use ``fractions.Fraction`` for
+    nonintegral coordinates in a standard Python session::
+
+        sage: ch.chamber_count([(2, 0), (-1, 0)], [(1,), (-1/2,)])
+        2
+
+    TESTS::
+
+        sage: import hyperplane_arrangements.chambers as ch
+        sage: ch.chamber_count([(1, 0)], [(float(1),)])
+        Traceback (most recent call last):
+        ...
+        TypeError: expected an exact rational, use Fraction ...
     """
-    normals = [tuple(a) for a in normals]
-    groups = list(offsets_by_dir)
-    dimension = len(normals[0]) if normals else 0
-    if dimension == 2:
-        _, equations = _line_data(normals, groups, deduplicate=True)
-        return 1 + len(equations) + sum(mask.bit_count() - 1 for mask in _point_masks(equations))
-    weights = _weighted_flats(normals, groups, dimension)
-    return sum(abs(w) for w in weights.values())
+    return chamber_profile(normals, offsets_by_dir).regions

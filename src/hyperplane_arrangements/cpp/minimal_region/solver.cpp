@@ -1727,24 +1727,22 @@ private:
                 }
                 continue;
             }
-            for (int x = -radius; x <= radius; ++x) {
-                Point bottom{Rational(x), Rational(-radius)};
-                if (candidate_ok(bottom)) {
-                    return bottom;
-                }
-                Point top{Rational(x), Rational(radius)};
-                if (candidate_ok(top)) {
-                    return top;
+            // Match _FastPlanarTable.next_seed_pid. The first eligible seed
+            // determines which configurations the search can reach.
+            for (int y : {-radius, radius}) {
+                for (int x = -radius; x <= radius; ++x) {
+                    Point candidate{Rational(x), Rational(y)};
+                    if (candidate_ok(candidate)) {
+                        return candidate;
+                    }
                 }
             }
-            for (int y = -radius + 1; y <= radius - 1; ++y) {
-                Point left{Rational(-radius), Rational(y)};
-                if (candidate_ok(left)) {
-                    return left;
-                }
-                Point right{Rational(radius), Rational(y)};
-                if (candidate_ok(right)) {
-                    return right;
+            for (int x : {-radius, radius}) {
+                for (int y = -radius + 1; y <= radius - 1; ++y) {
+                    Point candidate{Rational(x), Rational(y)};
+                    if (candidate_ok(candidate)) {
+                        return candidate;
+                    }
                 }
             }
         }

@@ -1,14 +1,18 @@
-"""Closed forms and certified lower bounds for planar arrangements."""
+"""Closed forms, planar packing bounds and higher-dimensional restriction bounds."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 from fractions import Fraction
+from functools import cache
 from itertools import combinations
-from math import comb
+from math import comb, prod
 from operator import index
 from typing import Dict, Iterable, Optional, Tuple
 
-from .chambers import Normal, _integer, is_B2_type, normalize_normal
+from .chambers import (
+    Normal, _direction_factors, _eliminate, _extend, _integer, _pivot, _primitive, _reduce,
+    chamber_count, is_B2_type, merge_normals, normalize_normal,
+)
 
 
 def minchamber_n2(m: Tuple[int, int]) -> int:
@@ -62,6 +66,207 @@ def triple_capacity(a: int, b: int, c: int) -> int:
     """
     a, b, c = sorted(_bound_multiplicities((a, b, c)), reverse=True)
     return b * c - max(b + c - a, 1) ** 2 // 4
+
+
+def circuit_capacity(multiplicities: Iterable[int]) -> int:
+    """Maximum number of concurrent tuples for a single circuit of directions.
+
+    Sort the offsets in each class by their contribution to its unique linear
+    relation. The zero sums form an antichain in a product of chains. Its width
+    is the middle coefficient of product(1 + t + ... + t**(m_i-1)), attained by
+    taking consecutive integer contributions with a suitable common shift.
+
+    To see the width bound, partition the product into symmetric saturated
+    chains. Inductively multiply each chain by the next factor. In each resulting
+    rectangle, peel off the bottom row followed by the right column, then
+    repeat in the remaining rectangle. Each chain crosses the middle rank once.
+    """
+    counts = sorted(_bound_multiplicities(multiplicities))
+    if len(counts) < 3:
+        raise ValueError("a circuit of distinct directions requires at least three families")
+    if len(counts) == 3:
+        return triple_capacity(*counts)
+    degree = sum(counts) - len(counts)
+    if 2 * (counts[-1] - 1) >= degree:
+        return prod(counts[:-1])
+    middle = degree // 2
+    if 2**len(counts) < middle:
+        # For a few large multiplicities, expand product(1-t**m_i) instead.
+        n = len(counts)
+        return sum((-1)**k * comb(middle - s + n - 1, n - 1)
+                   for k in range(n + 1) for subset in combinations(counts, k)
+                   if (s := sum(subset)) <= middle)
+    coefficients = [1]
+    for m in counts:
+        # Sliding-window convolution truncated after the desired coefficient.
+        next_row = []
+        value = 0
+        for k in range(min(middle + 1, len(coefficients) + m - 1)):
+            if k < len(coefficients):
+                value += coefficients[k]
+            if k >= m:
+                value -= coefficients[k-m]
+            next_row.append(value)
+        coefficients = next_row
+    return coefficients[middle]
+
+
+def subset_sum_capacity(repetitions: Iterable[int]) -> int:
+    """Largest frequency of a subset sum for given weight repetitions.
+
+    Each entry counts the copies of one distinct positive real weight.
+    Copies are labelled. Sort the repetitions m_1 >= ... >= m_s. The
+    sharp bound is the middle coefficient of product (1+t**i)**m_i.
+
+    Group the first copy of each weight together, then the second copies,
+    etc. Within each group, order the distinct weights increasingly. Adding
+    its smallest weight or moving a chosen weight one position right to an
+    empty slot strictly increases the sum. The resulting ranked order has
+    the Sperner property by the up/down argument in offset_spectrum.ipynb.
+    The rank counts are exactly the coefficients above. Weights 1,...,s
+    assigned in order of decreasing repetition attain the bound.
+    """
+    counts = sorted(_bound_multiplicities(repetitions), reverse=True)
+    if not counts:
+        return 1
+    if len(counts) == 1:
+        return comb(counts[0], counts[0] // 2)
+    middle = sum(i*m for i, m in enumerate(counts, 1)) // 2
+    coefficients = [1] + [0] * middle
+    for i, m in enumerate(counts, 1):
+        for _ in range(m):
+            for j in range(middle, i-1, -1):
+                coefficients[j] += coefficients[j-i]
+    return coefficients[middle]
+
+
+def _trace_counts(items, wall):
+    """Parallel classes on a wall. Traces from different families may coincide."""
+    p = _pivot(wall)
+    traces = {}
+    for normal, m in items:
+        row = _eliminate(normal, wall, p) if normal[p] else normal
+        direction = _primitive(row[:p] + row[p+1:])
+        traces[direction] = max(traces.get(direction, 0), m)
+    return tuple(sorted(traces.items()))
+
+
+def _basis_bound(items):
+    """Keep an independent subarrangement, preferring larger families."""
+    basis = ()
+    result = 1
+    for a, m in sorted(items, key=lambda pair: -pair[1]):
+        row = _reduce(basis, a)
+        if any(row):
+            basis = _extend(basis, row)
+            result *= m + 1
+            if len(basis) == len(a):
+                break
+    return result
+
+
+def restriction_chamber_bound(normals, multiplicities, *, max_subproblems=1024) -> int:
+    r"""
+    Bound the chamber count from below for all real offsets.
+
+    INPUT:
+
+    - ``normals`` -- nonzero rational normal vectors of a common dimension
+
+    - ``multiplicities`` -- one nonnegative integer per normal. Parallel
+      inputs merge by addition. Each merged family consists of distinct
+      parallel hyperplanes.
+
+    - ``max_subproblems`` -- positive budget for distinct nontrivial
+      subproblems (default: `1024`). Set this to ``None`` to explore
+      every deletion order at potentially exponential cost.
+
+    OUTPUT:
+
+    An integer lower bound for the number of real affine chambers.
+    When the budget is exhausted, new subproblems use an independent
+    subarrangement, which can weaken the bound but preserves its validity.
+
+    ALGORITHM:
+
+    Delete a family of `m` parallel hyperplanes. Each member contributes
+    the number of chambers of the restriction to it, independently of
+    the other members. When several directions induce the same direction
+    on that plane, at least the largest of their multiplicities survives.
+    Combine the deletion bound with `m` times the restriction bound,
+    maximize over families and cache repeated subproblems.
+
+    Independent factors multiply. A single circuit has an exact formula.
+    In rank two the search also uses planar bounds.
+
+    EXAMPLES:
+
+    Four normals forming a circuit in dimension three, each with two
+    planes, yield a bound attained by a rational configuration::
+
+        sage: import hyperplane_arrangements.chamber_bounds as cb
+        sage: from hyperplane_arrangements.chambers import chamber_count
+        sage: a = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1)]
+        sage: cb.restriction_chamber_bound(a, [2]*4)
+        59
+        sage: chamber_count(a, [(-2, -1), (0, 1), (0, 1), (-1, 0)])
+        59
+
+    For independent directions, multiply the numbers of slabs::
+
+        sage: cb.restriction_chamber_bound(a[:3], [2, 3, 4])
+        60
+
+    .. SEEALSO::
+
+        :func:`chamber_lower_bound`,
+        :func:`~hyperplane_arrangements.minimal_region_nd.search_offset_space`
+    """
+    directions, counts = merge_normals(normals, multiplicities)
+    remaining = (None if max_subproblems is None
+                 else _integer(max_subproblems, "max_subproblems", 1))
+
+    @cache
+    def planar(m):
+        if len(m) <= 5:
+            return chamber_lower_bound(m, method="linear").lower_bound
+        return max(ceiling_chamber_bound(m), subarrangement_chamber_bound(m))
+
+    @cache
+    def bound(items):
+        nonlocal remaining
+        if not items:
+            return 1
+        if len(items) == 1:
+            return 1 + items[0][1]
+        if remaining is not None:
+            if remaining == 0:
+                return _basis_bound(items)
+            remaining -= 1
+        rows, m = zip(*items)
+        factors = list(_direction_factors(rows))
+        if len(factors) > 1:
+            return prod(bound(tuple(items[i] for i in indices)) for indices, _ in factors)
+        _, essential = factors[0]
+        rank = len(essential[0])
+        if len(items) == rank + 1:
+            # Every proper subset of the directions is independent. A
+            # concurrent full tuple contributes -1 in the subset expansion.
+            return prod(a + 1 for a in m) - prod(m) - circuit_capacity(m)
+        if all(a == 1 for a in m):
+            # Making all planes concurrent preserves every consistent circuit.
+            return chamber_count(essential, [(0,)] * len(items))
+        if rank == 2:
+            if m == (2, 2, 2, 2):
+                return minchamber_four_double(essential)
+            return planar(tuple(sorted(m)))
+        best = 0
+        for i, (wall, size) in enumerate(items):
+            others = items[:i] + items[i+1:]
+            best = max(best, bound(others) + size * bound(_trace_counts(others, wall)))
+        return best
+
+    return bound(tuple(sorted((a, m) for a, m in zip(directions, counts) if m)))
 
 
 def ordinary_point_lower_bound(m: Iterable[int]) -> int:
@@ -281,49 +486,101 @@ def chamber_lower_bound(
     allowed_supports: Optional[Iterable[Iterable[int]]] = None,
     method: str = "integer", max_nodes: int = 1000, max_variables: int = 512,
 ) -> ChamberLowerBound:
-    r"""Certified lower bound for planar real arrangements of fixed directions.
+    r"""
+    Compute a certified lower bound for real affine line arrangements.
 
-    The direction-capacity LP/IP from ``eq:capacity-chamber-bound`` maximizes
-    ``omega = sum(binomial(|S|-1,2)*x_S)``. Pair equations eliminate all x_ij,
-    leaving a nonnegative packing model in supports of size >=3, with triple
-    capacities, affine Melchior and ordinary-point inequalities. We also add
-    ``sum_{|S|>=r} x_S <= 2`` when ``N < 3*r-3`` (three-rich-points lemma).
-    All optimization and bounds are exact; no external optimizer is needed.
+    INPUT:
 
-    Parameters
-    ----------
-    multiplicities : iterable of positive integers
-        One entry per distinct direction, in input order. Empty is allowed.
-    normals : optional iterable of integer pairs
-        Distinct normal directions in the same order; never merged/reordered.
-        Enables the exact four-direction, all-two classification (25/26).
-    exponents : optional pair of nonnegative integers
-        *Known* exponents of this direction multiarrangement, supplied by the
-        caller; their sum is checked, but they are not computed here. For
-        all-two multiplicities they are automatically (n,n).
-    max_multiplicity : optional int
-        Upper bound on affine intersection multiplicity, between 2 and n.
-        Values below n give only a bound on that restricted class.
-    allowed_supports : optional iterable of index sets
-        Exact direction supports allowed for points of multiplicity >=3.
-        Indices are zero-based. Unlisted high supports are forbidden; ordinary
-        double points are always allowed. None allows all supports up to the
-        ceiling; [] permits only double points. This is a class assumption,
-        NOT inferred from directions. Never turn it into an unconditional gap.
-    method : 'integer' or 'linear'
-        Exact branch-and-bound or rational LP relaxation, respectively.
-    max_nodes : positive int
-        Limit on LP solves in integer mode. A stopped search still returns a
-        certified upper bound on omega and sets status='node_limit'.
-    max_variables : positive int
-        Guard on exponential support enumeration; raises rather than silently
-        dropping supports. Default allows all subsets through nine directions.
+    - ``multiplicities`` -- positive integers `m_i`, one per distinct
+      direction in input order. The empty sequence is allowed.
 
-    Returns
-    -------
-    ChamberLowerBound
-        The maximum of the capacity, ceiling, subarrangement and available
-        Yoshinaga/geometric bounds. An optimal relaxation need not be realizable.
+    - ``normals`` -- optional integer pairs specifying distinct directions
+      in that order. This enables the exact classification for four
+      directions with two lines each. Parallel duplicates are rejected.
+
+    - ``exponents`` -- optional pair of known nonnegative exponents of
+      the direction multiarrangement. Their sum must equal the number
+      of lines. The caller supplies the exponents except in elementary
+      cases, including multiplicity two in every direction.
+
+    - ``max_multiplicity`` -- optional ceiling on the number of lines
+      through a point, between two and the number of directions
+
+    - ``allowed_supports`` -- optional iterable of sets of zero-based
+      direction indices. List the exact supports allowed for points on
+      at least three lines. Double points are always allowed. An empty
+      list therefore forbids every higher multiple point. The default
+      permits all supports up to the ceiling.
+
+    - ``method`` -- ``'integer'`` (default) uses exact branch and bound.
+      The alternative ``'linear'`` solves the rational linear relaxation.
+
+    - ``max_nodes`` -- positive limit on linear programs solved in
+      integer mode (default: `1000`)
+
+    - ``max_variables`` -- positive limit on enumerated support variables
+      (default: `512`). Exceeding the limit raises ``ValueError``.
+
+    OUTPUT:
+
+    A ``ChamberLowerBound`` record. Its ``lower_bound`` is the maximum
+    of the bounds in ``component_bounds``. A restrictive multiplicity
+    ceiling or a list of allowed supports gives a conditional result.
+    Check ``is_unconditional`` before using the bound for unrestricted
+    offsets. A known unrestricted minimum is recorded in ``exact_minimum``
+    when available.
+
+    ALGORITHM:
+
+    Let `N=\sum_i m_i` and let `x_S` count points with exact direction
+    support `S`. Double points can be eliminated using the number of
+    crossings of each pair of families. The chamber count becomes
+
+    .. MATH::
+
+        1+N+\sum_{i<j} m_i m_j - \omega,\qquad
+        \omega=\sum_{|S|\geq 3}\binom{|S|-1}{2}x_S.
+
+    Maximize `\omega` subject to pair and triple capacities, ordinary
+    point and affine Melchior inequalities. For `N<3r-3`, at most two
+    points can have multiplicity at least `r`. These necessary conditions
+    use exact rational arithmetic.
+
+    .. NOTE::
+
+        A status of ``'optimal'`` certifies the packing problem.
+        The corresponding ``support_counts`` need not be geometrically
+        realizable. At ``'node_limit'``, ``omega_upper_bound`` includes
+        the bounds on pending branches. Subtracting the incumbent
+        ``omega_feasible`` instead could overstate the chamber bound.
+
+    EXAMPLES:
+
+    Five lines in three directions can form triple points. Excluding all
+    such points changes the bound and the class of arrangements::
+
+        sage: import hyperplane_arrangements.chamber_bounds as cb
+        sage: m = (1, 2, 2)
+        sage: r = cb.chamber_lower_bound(m)
+        sage: r.lower_bound, r.exact_minimum, r.is_unconditional
+        (12, 12, True)
+        sage: restricted = cb.chamber_lower_bound(m, allowed_supports=[])
+        sage: restricted.lower_bound, restricted.is_unconditional
+        (14, False)
+
+    Limit a packing search to one node and compare its certified bound
+    with the result after solving the integer problem::
+
+        sage: from itertools import combinations
+        sage: supports = list(combinations(range(5), 3))
+        sage: a = cb.chamber_lower_bound([2]*6, allowed_supports=supports,
+        ....:                            max_multiplicity=3, max_nodes=1)
+        sage: b = cb.chamber_lower_bound([2]*6, allowed_supports=supports,
+        ....:                            max_multiplicity=3)
+        sage: a.status, b.status, a.lower_bound <= b.lower_bound
+        ('node_limit', 'optimal', True)
+        sage: a.omega_feasible <= b.omega_upper_bound <= a.omega_upper_bound
+        True
     """
     m = _bound_multiplicities(multiplicities)
     n, total = len(m), sum(m)

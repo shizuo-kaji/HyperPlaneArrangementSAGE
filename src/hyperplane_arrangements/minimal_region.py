@@ -19,8 +19,8 @@ import sys
 import tempfile
 
 from .chambers import (
-    ZERO, Normal, Point, _integer, _line_data, _point_masks, as_fraction,
-    intersection_multiplicities, is_B2_type, merge_normals,
+    ZERO, Normal, Point, _equations, _integer, _line_data, _point_masks, as_fraction,
+    intersection_multiplicities, is_B2_type, merge_normals, normalize_normal,
 )
 
 ORIGIN = (ZERO, ZERO)
@@ -768,17 +768,24 @@ def saturated_directions(
     ``normals[i]`` (``def:saturated``): every crossing point lies on one of the
     lines of that direction.
 
-    A direction carrying no line cannot saturate.  When the arrangement has no
+    Parallel input rows contribute to one direction. Return the original
+    index of each nonempty row in a saturated direction. Coincident lines
+    are invalid in this labelled arrangement. When the arrangement has no
     crossing at all the condition is vacuous, so every nonempty direction
     qualifies (the mathematically correct degenerate answer).
     """
     line_entries, equations = _line_data(normals, offsets_by_dir)
     point_masks = _point_masks(equations)
-    direction_masks = [0] * len(normals)
-    for idx, (direction, _) in enumerate(line_entries):
-        direction_masks[direction] |= 1 << idx
-    return [i for i, mask in enumerate(direction_masks)
-            if mask and all(mask & crossing for crossing in point_masks)]
+    directions = {}
+    direction_masks = {}
+    for idx, (i, _) in enumerate(line_entries):
+        if i not in directions:
+            directions[i] = normalize_normal(normals[i])
+        direction = directions[i]
+        direction_masks[direction] = direction_masks.get(direction, 0) | (1 << idx)
+    saturated = {direction for direction, mask in direction_masks.items()
+                 if all(mask & crossing for crossing in point_masks)}
+    return [i for i, direction in directions.items() if direction in saturated]
 
 
 def s_invariant(
@@ -799,8 +806,12 @@ def is_quasi_saturated(
     r"""Whether the arrangement is *quasi-saturated* (``def:quasi-saturated``):
     four ``B_2`` directions with multiplicities ``(2p, 2p, 1, 1)`` (``p >= 2``)
     and crossing profile ``(p_2, p_3, p_4) = (4(p^2 - p + 1), 4p - 3, 1)``.
+    Count distinct lines per direction, merging parallel input rows.
     """
-    counts = sorted(len(offsets) for offsets in offsets_by_dir)
+    families = {}
+    for _, _, direction, c in _equations(normals, offsets_by_dir, 2, deduplicate=True):
+        families.setdefault(direction, []).append(c)
+    counts = sorted(map(len, families.values()))
     if len(counts) != 4:
         return False
     if counts[0] != 1 or counts[1] != 1 or counts[2] != counts[3]:
@@ -808,11 +819,11 @@ def is_quasi_saturated(
     twop = counts[2]
     if twop < 4 or twop % 2 != 0:
         return False
-    if not is_B2_type(normals):
+    if not is_B2_type(families):
         return False
     p = twop // 2
     expected = {2: 4 * (p * p - p + 1), 3: 4 * p - 3, 4: 1}
-    return intersection_multiplicities(normals, offsets_by_dir) == expected
+    return intersection_multiplicities(tuple(families), tuple(families.values())) == expected
 
 
 def solve_minimal(

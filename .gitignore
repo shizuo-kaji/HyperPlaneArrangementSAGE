@@ -40,7 +40,12 @@ Thumbs.db
 # Local research notes, agent config, and OS metadata
 /research/
 /.claude/
-AGENTS.md
-agents.md
-HANDOFF.md
+/.codex/
+/.serena/
+**/.codex_work/
+**/AGENTS.md
+**/agents.md
+CLAUDE.md
+GEMINI.md
+**/HANDOFF.md
 desktop.ini

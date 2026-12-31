@@ -1,5 +1,7 @@
 import numpy as np
 
+from conftest import require_sage
+
 from hyperplane_arrangements import field_tools as ft
 from hyperplane_arrangements.field_tools import (
     distance_to_segment,
@@ -55,6 +57,7 @@ def test_samplers_accept_sage_integer_seeds():
     ``np.random.default_rng`` rejects those outright, so the helpers must coerce
     the seed rather than making every notebook call site wrap it in ``int()``.
     """
+    require_sage()
     from sage.all import Integer
 
     vertices = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)]

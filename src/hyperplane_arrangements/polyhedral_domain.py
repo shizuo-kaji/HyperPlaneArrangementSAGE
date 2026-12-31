@@ -1,50 +1,50 @@
-r"""Tangential polynomial vector fields on a convex polyhedral domain.
+r"""
+Boundary-tangent polynomial fields on a convex polyhedron
 
-This module is the affine, application-facing layer over
-:mod:`~hyperplane_arrangements.arrangement`.  Where
-:class:`~hyperplane_arrangements.arrangement.HyperplaneArrangement` speaks about
-a *central* arrangement and its graded module `D(Q)`, this module speaks about a
-full-dimensional convex polyhedron
+Write `R=K[x_1,\ldots,x_d]` and let `P` be the domain defined by
+`h_i(x)=\langle\alpha_i,x\rangle+\ell_i\leq 0`. The space in
+degree at most `k` is
 
-.. math::
+.. MATH::
 
-    \mathcal P = \{x \in \mathbf R^d : h_i(x) \le 0,\ 1 \le i \le m\},
-    \qquad h_i(x) = \langle \alpha_i, x\rangle + \ell_i,
+    \mathrm{Poly}_\partial(P)_{\leq k}
+    = \{\xi\in R_{\leq k}^d:
+       h_i\mid \langle\alpha_i,\xi\rangle\ \text{for every }i\}.
 
-and about the space of polynomial vector fields of bounded degree that satisfy
-the no-penetration boundary condition **identically**,
+:meth:`ConvexPolyhedralDomain.basis` gives two constructions.
+The restriction method takes the kernel of a matrix over `K` at
+a single degree. The syzygy method homogenizes the supporting
+hyperplanes, adds the hyperplane at infinity and computes generators
+that can be reused across degrees. Projection along the Euler field
+recovers affine fields with `d` components. Their polynomials live in
+the ring of the cone and omit its last variable.
 
-.. math::
+EXAMPLES:
 
-    \mathrm{Poly}_\partial(\mathcal P)_{\le k}
-    = \{\xi \in R_{\le k}^d : h_i \mid \xi[h_i],\ 1 \le i \le m\},
-    \qquad \xi[h] = \langle \nabla h, \xi\rangle .
+On a triangle, three independent quadratic fields satisfy the boundary
+conditions. Only one dimension remains after imposing zero divergence::
 
-Two independent constructions of that space are provided, and they are expected
-to agree:
+    sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+    sage: vertices = [(0, 0), (1, 0), (0, 1)]
+    sage: P = ConvexPolyhedralDomain.from_vertices(vertices)
+    sage: P.dimension(2), P.dimension(2, constraint='divergence-free')
+    (3, 1)
+    sage: g = P.stream_function_basis(2)[0]
+    sage: P.is_tangential(g), g.divergence() == 0
+    (True, True)
 
-``method='restriction'``
-    The fixed-degree construction: build the matrix `B_k` of facet restrictions
-    and take its kernel.  Cheap when a single degree is wanted, and it needs no
-    Groebner basis at all.
+A velocity prescribed at the centroid can be interpolated by several
+quadratic fields. The augmented rank tests existence while the kernel
+dimension gives the number of free coefficients::
 
-``method='syzygy'``
-    The reusable construction: homogenise the facet equations, adjoin `x_0 = 0`,
-    take Jacobian syzygies of the resulting central arrangement, and project
-    along the Euler field.  The generators are computed once and reused at every
-    degree.
+    sage: r = P.fit([((1/3, 1/3), (1, 0))], 2)
+    sage: r.exact, r.interpolates, r.dimension - r.rank
+    (True, True, 1)
 
-The two routes are different enough -- linear algebra over the base field versus
-a graded module computation -- that :meth:`ConvexPolyhedralDomain.cross_check`
-is a genuine test of both.
+.. SEEALSO::
 
-Affine vector fields are returned in the convention already used by
-:mod:`~hyperplane_arrangements.vector_field` and
-:mod:`~hyperplane_arrangements.field_tools`: a :class:`VectorField` with `d`
-components, each a polynomial in the ambient ring ``S`` of the cone that does
-not involve the homogenising variable ``S.gens()[-1]``.  They can therefore be
-passed straight to ``fit``, ``divergence_free()``, ``field.evaluate(points)`` and
-friends.
+    :mod:`hyperplane_arrangements.fit`,
+    :mod:`hyperplane_arrangements.piecewise`
 """
 
 from __future__ import annotations
@@ -59,8 +59,10 @@ from sage.functions.other import binomial
 from sage.matrix.constructor import matrix, zero_matrix
 from sage.modules.free_module_element import vector
 from sage.rings.rational_field import QQ
+from sage.structure.sage_object import SageObject
 
 from .arrangement import HyperplaneArrangement
+from ._piecewise_linear import matching_kernel
 from .fit import (FitReport, InterpolationData, _exact_scalar_in_field, _fit_basis,
                   _project_velocity, _velocity_residual_floor)
 from .field_tools import (
@@ -90,30 +92,51 @@ def _to_field(value, base_field, max_denominator=10 ** 6):
     return base_field(value)
 
 
-class ConvexPolyhedralDomain:
-    r"""A full-dimensional convex polyhedron and its tangential field spaces.
+class ConvexPolyhedralDomain(SageObject):
+    r"""
+    A full-dimensional convex polyhedron with oriented facet inequalities.
 
     INPUT:
 
-    - ``facets`` -- an `m \times (d+1)` matrix whose row `i` is
-      `(\alpha_{i,1}, \ldots, \alpha_{i,d}, \ell_i)`, encoding the inequality
-      `\langle \alpha_i, x\rangle + \ell_i \le 0`.  The sign matters only for
-      :meth:`contains`; the tangency conditions see the zero set alone.
-    - ``base_field`` -- the field the facet data live in (default: ``QQ``).
+    - ``facets`` -- matrix or iterable of rows
+      `(\alpha_{i,1},\ldots,\alpha_{i,d},\ell_i)` defining
+      `h_i(x)=\langle\alpha_i,x\rangle+\ell_i\leq 0`.
+      Use nonzero normals and distinct supporting hyperplanes.
+      Each row contributes a tangency condition.
 
-    The empty arrangement `m = 0` (that is, `\mathcal P = \mathbf R^d`) is
-    allowed and gives the unconstrained space `R_{\le k}^d`; so is an unbounded
-    polyhedron.  Neither needs to be a polytope.
+    - ``base_field`` -- coefficient field (default: ``QQ``)
 
-    EXAMPLES:
+    Facet indices follow the order of the rows, starting at zero. Reversing
+    a row exchanges the two half-spaces and preserves its tangency equation.
+    Unbounded polyhedra are allowed. Use :meth:`whole_space` when there
+    are no facets.
 
-    The triangle `x \le 0`, `y \le 0`, `x + y + 1 \ge 0` of the paper::
+    The attributes ``d``, ``m`` and ``facets`` give the spatial dimension,
+    the number of inequalities and their coefficient matrix. The associated
+    central arrangement is ``arrangement``. Its polynomial ring ``S`` has
+    the spatial variables ``x`` followed by the homogenizing variable ``x0``.
 
-        sage: from hyperplane_arrangements.polyhedral_domain import ConvexPolyhedralDomain
-        sage: P = ConvexPolyhedralDomain.from_vertices([(0, 0), (-1, 0), (0, -1)])
+    EXAMPLES::
+
+        sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+        sage: P = ConvexPolyhedralDomain([(-1, 0, 0), (0, -1, 0), (1, 1, -1)])
+        sage: P
+        Convex polyhedral domain in R^2 with 3 facets
+        sage: P.active_facets((1, 0))
+        (1, 2)
         sage: [P.dimension(k) for k in range(5)]
         [0, 0, 3, 8, 15]
+
+    TESTS::
+
+        sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+        sage: ConvexPolyhedralDomain([(0, 0, -1)])
+        Traceback (most recent call last):
+        ...
+        ValueError: facet 0 has zero normal vector
     """
+
+    __hash__ = object.__hash__
 
     def __init__(self, facets, *, base_field=QQ, _dim=None):
         rows = [list(r) for r in facets]
@@ -159,12 +182,32 @@ class ConvexPolyhedralDomain:
     # -- constructors ------------------------------------------------------
     @classmethod
     def from_vertices(cls, vertices, *, base_field=QQ, max_denominator=10 ** 6):
-        """Build the domain as the convex hull of ``vertices``.
+        r"""
+        Construct a domain from the convex hull of a point set.
 
-        Over QQ, floating-point coordinates are rationalised with the given
-        denominator bound. Sage computes the extreme points and supporting
-        inequalities over the coefficient field, preserving small rational
-        features. Facets follow Sage’s inequality order, with ``h_i <= 0`` on the hull.
+        INPUT:
+
+        - ``vertices`` -- coordinate tuples spanning the ambient space
+          affinely. Repeated points and interior points are allowed.
+
+        - ``base_field`` -- coefficient field (default: ``QQ``)
+
+        - ``max_denominator`` -- denominator bound (default: `10^6`) for
+          rationalizing Python and NumPy floats over ``QQ``
+
+        OUTPUT: a :class:`ConvexPolyhedralDomain`
+
+        Sage determines the extreme points and supporting inequalities.
+        Facet indices follow the order of Sage's inequalities. To prescribe
+        an order, supply oriented facet rows to the constructor.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: vertices = [(0, 0), (1, 0), (1/3, 1/3), (0, 1)]
+            sage: P = ConvexPolyhedralDomain.from_vertices(vertices)
+            sage: sorted(P.vertices(exact=True))
+            [(0, 0), (0, 1), (1, 0)]
         """
         rows, points = _hull_facets(vertices, base_field, max_denominator)
         domain = cls(rows, base_field=base_field)
@@ -173,32 +216,90 @@ class ConvexPolyhedralDomain:
 
     @classmethod
     def whole_space(cls, d: int, *, base_field=QQ):
-        """The degenerate domain `\\mathcal P = \\mathbf R^d` with no facets.
+        r"""
+        Return `\RR^d` with no tangency constraints.
 
-        Used for the cells of a decomposition that touch no exterior facet
-        (Section 8 of the paper), where the local model is all of `R_{\\le k}^d`.
+        INPUT:
+
+        - ``d`` -- spatial dimension
+
+        - ``base_field`` -- coefficient field (default: ``QQ``)
+
+        A cell with no exterior facets in a piecewise decomposition has
+        this local model. Even at degree zero there are `d` independent
+        constant directions.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: P = ConvexPolyhedralDomain.whole_space(3)
+            sage: P.m, P.dimension(0), P.dimension(2)
+            (0, 3, 30)
         """
         return cls([], base_field=base_field, _dim=d)
 
     # -- basic geometry ----------------------------------------------------
     def facet_polynomial(self, i: int):
-        """The affine facet equation `h_i` as a polynomial in ``self.S``."""
+        r"""
+        Return the affine polynomial `h_i` in the cone ring ``S``.
+
+        The zero-based index ``i`` selects a row of ``facets``.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: P = ConvexPolyhedralDomain([(-1, 0, 0), (0, -1, 0)])
+            sage: P.facet_polynomial(1) == -P.x[1]
+            True
+        """
         row = self.facets.row(i)
         return sum(row[q] * self.x[q] for q in range(self.d)) + row[self.d]
 
     def facet_polynomials(self) -> List:
-        """All `h_i`, in the order of :attr:`facets`."""
+        r"""
+        Return the list of affine polynomials in facet order.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: P = ConvexPolyhedralDomain([(-1, 0, 0), (0, -1, 0)])
+            sage: P.facet_polynomials() == [-x for x in P.x]
+            True
+        """
         return [self.facet_polynomial(i) for i in range(self.m)]
 
     def facet_product(self):
-        """`B = \\prod_i h_i`, the affine defining polynomial of the boundary."""
+        r"""
+        Return `B=\prod_i h_i`, with empty product `1`.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: P = ConvexPolyhedralDomain([(-1, 0, 0), (0, -1, 0)])
+            sage: P.facet_product() == prod(P.x)
+            True
+            sage: ConvexPolyhedralDomain.whole_space(2).facet_product()
+            1
+        """
         out = self.S.one()
         for i in range(self.m):
             out *= self.facet_polynomial(i)
         return out
 
     def evaluate_facets(self, point) -> List:
-        """The vector `(h_1(x), \\ldots, h_m(x))` at ``point``, exactly."""
+        r"""
+        Return the values of all affine facet polynomials at ``point``.
+
+        Rational coordinates give exact values over ``QQ``. Use these
+        values to distinguish strict inequalities from equalities.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: P = ConvexPolyhedralDomain([(-1, 0, 0), (0, -1, 0)])
+            sage: P.evaluate_facets((2/3, 0))
+            [-2/3, 0]
+        """
         coords = []
         for c in point:
             try:
@@ -215,20 +316,52 @@ class ConvexPolyhedralDomain:
         return out
 
     def contains(self, point, strict: bool = False) -> bool:
-        """Whether ``point`` lies in `\\mathcal P` (or its interior)."""
+        r"""
+        Return whether ``point`` belongs to the domain.
+
+        Set ``strict=True`` to require `h_i(x)<0` for every facet.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: P = ConvexPolyhedralDomain([(-1, 0, 0)])
+            sage: P.contains((0, 3)), P.contains((0, 3), strict=True)
+            (True, False)
+        """
         values = self.evaluate_facets(point)
         return all(v < 0 for v in values) if strict else all(v <= 0 for v in values)
 
     def active_facets(self, point) -> Tuple[int, ...]:
-        """Indices of the facets whose supporting hyperplane contains ``point``."""
+        r"""
+        Return the indices of supporting hyperplanes through ``point``.
+
+        This tests equalities only. Use :meth:`contains` to check
+        membership in the domain.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: P = ConvexPolyhedralDomain([(-1, 0, 0), (0, -1, 0)])
+            sage: P.active_facets((0, 1)), P.active_facets((1, 1))
+            ((0,), ())
+        """
         return tuple(i for i, v in enumerate(self.evaluate_facets(point)) if v == 0)
 
     def tangent_space(self, point):
-        r"""A matrix whose rows span `T_x = \bigcap_{i : h_i(x) = 0} \alpha_i^\perp`.
+        r"""
+        Return a matrix whose rows form a basis of admissible velocities.
 
-        This is the space of velocities admissible at ``point``: all of
-        `\mathbf R^d` in the interior, a hyperplane on the relative interior of a
-        facet, and `\{0\}` at a vertex.
+        At a point `p` of the domain these velocities form the linear space
+        `T_p=\bigcap_{i:h_i(p)=0}\alpha_i^\perp`. It is the whole space
+        in the interior and the zero space at a vertex.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: P = ConvexPolyhedralDomain([(-1, 0, 0), (0, -1, 0)])
+            sage: points = [(1, 1), (1, 0), (0, 0)]
+            sage: [P.tangent_space(p).nrows() for p in points]
+            [2, 1, 0]
         """
         active = self.active_facets(point)
         if not active:
@@ -237,12 +370,34 @@ class ConvexPolyhedralDomain:
         return normals.right_kernel().matrix()
 
     def project_to_tangent_space(self, point, velocity):
-        """Orthogonal projection of ``velocity`` onto `T_x`, as a float array."""
+        r"""
+        Project ``velocity`` orthogonally onto the tangent space at ``point``.
+
+        OUTPUT: a one-dimensional NumPy array of floats
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: P = ConvexPolyhedralDomain([(-1, 0, 0)])
+            sage: P.project_to_tangent_space((0, 2), (3, 4)).tolist()
+            [0.0, 4.0]
+        """
         return _project_velocity(self.tangent_space(point), velocity)
 
     # -- the model spaces --------------------------------------------------
     def monomials(self, degree: int) -> List:
-        """The monomials of `R_{\\le degree}` in the spatial variables."""
+        r"""
+        List the spatial monomials of total degree at most ``degree``.
+
+        Their order determines the column blocks of :meth:`boundary_matrix`.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: P = ConvexPolyhedralDomain.whole_space(2)
+            sage: P.monomials(2)
+            [1, x1, x0, x1^2, x0*x1, x0^2]
+        """
         degree = index(degree)
         return [self._monomial(e) for e in _monomial_exponents(degree, self.d)]
 
@@ -254,23 +409,58 @@ class ConvexPolyhedralDomain:
         return out
 
     def ambient_dimension(self, degree: int) -> int:
-        """`\\dim R_{\\le degree}^d = d\\binom{degree+d}{d}`, the unconstrained model size."""
+        r"""
+        Return the dimension `d\binom{k+d}{d}` before imposing tangency.
+
+        Here `k` is the degree bound ``degree``. A negative bound gives zero.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: vertices = [(0, 0), (1, 0), (0, 1)]
+            sage: P = ConvexPolyhedralDomain.from_vertices(vertices)
+            sage: P.ambient_dimension(2), P.dimension(2)
+            (12, 3)
+        """
         degree = index(degree)
         if degree < 0:
             return 0
         return int(self.d * binomial(degree + self.d, self.d))
 
     def boundary_matrix(self, degree: int):
-        r"""The matrix of `B_k : R_{\le k}^d \to \bigoplus_i (R/(h_i))_{\le k}`.
+        r"""
+        Return the matrix `B_k` of normal traces on all facets.
 
-        Columns are indexed by ``(monomial, component)`` pairs in the order of
-        :meth:`monomials`, with the component index varying fastest; the row
-        block of facet `i` is indexed by the monomials of degree at most `k` in
-        the `d-1` coordinates that survive on `H_i`.  Its shape is therefore
-        `m\binom{k+d-1}{d-1} \times d\binom{k+d}{d}`, exactly as in the paper,
-        and
+        INPUT:
 
-        .. math:: \mathrm{Poly}_\partial(\mathcal P)_{\le k} = \ker B_k .
+        - ``degree`` -- total degree bound `k`
+
+        OUTPUT:
+
+        A matrix over the coefficient field with
+        `m\binom{k+d-1}{d-1}` rows and `d\binom{k+d}{d}` columns for
+        `k\geq 0`. Its right kernel represents the tangential fields.
+        Columns follow :meth:`monomials` with the component index
+        varying fastest.
+
+        ALGORITHM:
+
+        For each `h_i` eliminate a spatial coordinate with nonzero
+        normal coefficient. Expand the restriction of
+        `\langle\alpha_i,\xi\rangle` in the remaining `d-1` variables.
+        The coefficients form the row block of facet `i`.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: vertices = [(0, 0), (1, 0), (0, 1)]
+            sage: P = ConvexPolyhedralDomain.from_vertices(vertices)
+            sage: B = P.boundary_matrix(2)
+            sage: B.dimensions(), B.rank(), B.right_kernel().dimension()
+            ((9, 12), 9, 3)
+            sage: plane = ConvexPolyhedralDomain.whole_space(2)
+            sage: plane.boundary_matrix(2).dimensions()
+            (0, 12)
         """
         degree = index(degree)
         if degree < 0:
@@ -280,71 +470,60 @@ class ConvexPolyhedralDomain:
         if self.m == 0:
             return zero_matrix(self.K, 0, n_cols)
 
-        blocks = []
-        for i in range(self.m):
-            blocks.append(self._facet_restriction_block(i, degree, column_exps))
-        n_rows = sum(b.nrows() for b in blocks)
-        out = zero_matrix(self.K, n_rows, n_cols)
-        offset = 0
-        for b in blocks:
-            out.set_block(offset, 0, b)
-            offset += b.nrows()
+        row_index = {e: j for j, e in enumerate(_monomial_exponents(degree, self.d - 1))}
+        height = len(row_index)
+        out = zero_matrix(self.K, height * self.m, n_cols)
+        for i, row in enumerate(self.facets):
+            pivot = next(q for q in range(self.d) if row[q])
+            keep = [q for q in range(self.d) if q != pivot]
+            normal = [(q, row[q]) for q in range(self.d) if row[q]]
+            affine = -(sum(row[q]*self.x[q] for q in keep) + row[self.d]) / row[pivot]
+            # Only the pivot variable changes. Its k+1 powers suffice for
+            # every column: the other factors just shift exponent tuples.
+            powers = []
+            f = self.S.one()
+            for order in range(degree + 1):
+                if order:
+                    f *= affine
+                powers.append([(tuple(e[q] for q in keep), a)
+                               for e, a in f.monomial_coefficients().items()])
+            for j, e in enumerate(column_exps):
+                for shift, a in powers[e[pivot]]:
+                    key = tuple(e[q] + s for q, s in zip(keep, shift))
+                    r = i * height + row_index[key]
+                    for q, b in normal:
+                        out[r, j * self.d + q] = a * b
         return out
 
-    def _facet_restriction_block(self, i: int, k: int, column_exps):
-        r"""Rows of `B_k` contributed by facet `i`.
-
-        The restriction to `H_i` is realised by eliminating one spatial
-        coordinate: choose `t` with `\alpha_{i,t} \ne 0` and substitute
-        `x_t = -(\sum_{q \ne t} \alpha_{i,q} x_q + \ell_i)/\alpha_{i,t}`.  The
-        image is a polynomial in the remaining `d-1` variables, whose
-        coefficients are the rows.
-        """
-        row = self.facets.row(i)
-        pivot = next(q for q in range(self.d) if row[q] != 0)
-        keep = [q for q in range(self.d) if q != pivot]
-        substitution = {
-            self.x[pivot]: -(sum(row[q] * self.x[q] for q in keep) + row[self.d]) / row[pivot]
-        }
-        row_exps = _monomial_exponents(k, self.d - 1)
-        row_index = {e: idx for idx, e in enumerate(row_exps)}
-
-        block = zero_matrix(self.K, len(row_exps), len(column_exps) * self.d)
-        # Cache the restriction of each monomial: it is shared by all d components.
-        restricted = {}
-        for j, exps in enumerate(column_exps):
-            monomial = self._monomial(exps)
-            key = tuple(exps)
-            if key not in restricted:
-                restricted[key] = self._coefficients_in(monomial.subs(substitution), keep, row_index)
-            coeffs = restricted[key]
-            for q in range(self.d):
-                alpha = row[q]
-                if alpha == 0:
-                    continue
-                col = j * self.d + q
-                for r, c in coeffs.items():
-                    block[r, col] += alpha * c
-        return block
-
-    def _coefficients_in(self, polynomial, keep: Sequence[int], row_index) -> Dict[int, object]:
-        """Coefficients of ``polynomial`` indexed by exponents in ``keep``."""
-        out: Dict[int, object] = {}
-        if polynomial == 0:
-            return out
-        for exps, coeff in polynomial.monomial_coefficients().items():
-            reduced = tuple(int(exps[q]) for q in keep)
-            idx = row_index[reduced]
-            out[idx] = out.get(idx, self.K.zero()) + coeff
-        return {r: c for r, c in out.items() if c != 0}
-
     def dimension(self, degree: int, method: str = 'restriction', *, constraint=None) -> int:
-        r"""`\dim \mathrm{Poly}_\partial(\mathcal P)_{\le degree}`.
+        r"""
+        Return the dimension of the tangential fields up to ``degree``.
 
-        ``method='restriction'`` uses `d\binom{k+d}{d} - \operatorname{rank} B_k`;
-        ``method='resolution'`` reads it off a graded free resolution of the
-        syzygy module, which is the alternating sum of the paper; ``'syzygy'``
-        counts an explicit basis.  All three must agree.
+        INPUT:
+
+        - ``degree`` -- total degree bound `k`
+
+        - ``method`` -- ``'restriction'`` (default) uses the nullity of
+          :meth:`boundary_matrix`. The alternatives ``'syzygy'`` and
+          ``'resolution'`` count a basis and use a graded free resolution,
+          respectively.
+
+        - ``constraint`` -- optional differential constraint as in
+          :meth:`basis`. The resolution computes only the full tangential
+          dimension.
+
+        OUTPUT: an integer
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: vertices = [(0, 0), (1, 0), (0, 1)]
+            sage: P = ConvexPolyhedralDomain.from_vertices(vertices)
+            sage: methods = ['restriction', 'syzygy', 'resolution']
+            sage: [P.dimension(3, method=m) for m in methods]
+            [8, 8, 8]
+            sage: P.dimension(3, constraint='divergence-free')
+            3
         """
         degree = index(degree)
         if degree < 0:
@@ -394,15 +573,12 @@ class ConvexPolyhedralDomain:
             return VectorFieldModule(gens)
 
         B = self.boundary_matrix(degree)
-        kernel = B.right_kernel().matrix()
         gens = []
-        for row in kernel.rows():
+        for row in matching_kernel(B):
             comps = [self.S.zero()] * self.d
-            for j, monomial in enumerate(monomials):
-                for q in range(self.d):
-                    c = row[j * self.d + q]
-                    if c:
-                        comps[q] += c * monomial
+            for col, coefficient in row.items():
+                j, q = divmod(col, self.d)
+                comps[q] += coefficient * monomials[j]
             gens.append(VectorField(vector(self.S, comps), self.S))
         return VectorFieldModule(gens)
 
@@ -414,12 +590,22 @@ class ConvexPolyhedralDomain:
         return graded.affine_basis()
 
     def cross_check(self, degree: int) -> bool:
-        """Assert that the two constructions give the same space at ``degree``.
+        r"""
+        Check the three dimension calculations at ``degree``.
 
-        Returns ``True``; raises :exc:`AssertionError` with the offending
-        dimensions otherwise.  This is the practical test that the Euler
-        projection, the syzygy coordinates and the facet restrictions all line
-        up, and it is cheap enough to run inside a notebook.
+        The two bases must have the same size as the resolution predicts,
+        and each field must pass :meth:`is_tangential`.
+
+        OUTPUT: ``True`` on success. A failed check raises
+        :exc:`AssertionError`.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: vertices = [(0, 0), (1, 0), (0, 1)]
+            sage: P = ConvexPolyhedralDomain.from_vertices(vertices)
+            sage: P.cross_check(2)
+            True
         """
         degree = index(degree)
         by_restriction = self.basis(degree, method='restriction')
@@ -441,28 +627,26 @@ class ConvexPolyhedralDomain:
         return True
 
     def is_tangential(self, field, tolerance: Optional[float] = None) -> bool:
-        r"""Test `h_i \mid \xi[h_i]` for every facet.
+        r"""
+        Test the divisibility condition on every supporting hyperplane.
 
-        By the identity lemma this is equivalent to `\xi` being tangent to the
-        whole boundary, not merely to finitely many sampled boundary points --
-        which is exactly the guarantee sampled leakage cannot give.
+        INPUT:
 
-        Over an exact coefficient ring the test is exact, and that is the test
-        to trust.  A **numerically** fitted field is a different matter:
-        :meth:`fit` returns coefficients over
-        ``RDF``, so the remainder is a small nonzero polynomial and an exact
-        test would answer ``False`` for a field that is tangential to machine
-        precision.  For an inexact ring :meth:`tangency_defect` is compared
-        against ``tolerance`` instead.
+        - ``field`` -- polynomial field in the spatial variables
 
-        The default ``1e-6`` is loose on purpose.  The defect is relative, but a
-        high-degree basis built from a product of facet equations is badly
-        enough conditioned that honest round-off reaches `10^{-8}`; a genuinely
-        non-tangential fit lands many orders of magnitude above that, so the
-        margin is wide even with a loose threshold.  Prefer reporting
-        :meth:`tangency_defect` itself over the boolean for a fitted field.
+        - ``tolerance`` -- optional upper bound on :meth:`tangency_defect`.
+          By default, exact coefficients use exact divisibility and
+          inexact coefficients use a tolerance of `10^{-6}`.
 
-        Passing an explicit ``tolerance`` applies it in both cases.
+        OUTPUT: a boolean
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: P = ConvexPolyhedralDomain([(-1, 0, 0)])
+            sage: x, y = P.x
+            sage: P.is_tangential([x, y]), P.is_tangential([y, x])
+            (True, False)
         """
         if tolerance is None and self._has_exact_coefficients(field):
             components = list(field)[:self.d]
@@ -478,22 +662,26 @@ class ConvexPolyhedralDomain:
         return self.tangency_defect(field) <= (1e-6 if tolerance is None else tolerance)
 
     def tangency_defect(self, field) -> float:
-        r"""How far the field is from tangential, relative to its own size.
+        r"""
+        Return the largest relative tangency error of ``field``.
 
-        For each facet, the sup-norm of the coefficients of the remainder
-        `\xi[h_i] \bmod h_i`, divided by the sup-norm of the coefficients of
-        `\xi[h_i]` itself; the largest ratio is returned.  Zero exactly when the
-        field is tangential.
+        Write `g_i=\langle\alpha_i,\xi\rangle`. For each nonzero `g_i`
+        divide the largest absolute coefficient of `g_i\bmod h_i` by
+        that of `g_i`. Return the maximum as a float, taking an empty
+        maximum to be zero.
 
-        The ratio, rather than the bare remainder, is what makes the number
-        usable.  A basis built from a product of facet equations carries
-        coefficients of order `10^{12}` on a domain of diameter 2, so an
-        absolute remainder of `10^3` is round-off there and a gross violation
-        elsewhere.
+        With ``base_field=QQ`` the division is performed after lifting
+        floating-point coefficients to the rational polynomial ring.
+        This measures a polynomial identity along the whole supporting
+        hyperplane. See also :meth:`boundary_leakage` for a sampling test.
 
-        Unlike sampled leakage this is a statement about the whole facet, and
-        unlike :meth:`is_tangential` it is a number, so it can be reported for a
-        numerically fitted field.
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: P = ConvexPolyhedralDomain([(-1, 0, 0)])
+            sage: x, y = P.x
+            sage: P.tangency_defect([2*x + 1, y])
+            0.5
         """
         components = [self._lift_to_exact(c) for c in list(field)[:self.d]]
         worst = 0.0
@@ -540,11 +728,32 @@ class ConvexPolyhedralDomain:
 
     # -- Proposition: exact interpolation and the degree bound -------------
     def is_compatible(self, data: 'InterpolationData', tolerance: float = 0.0) -> bool:
-        r"""Whether every prescribed velocity is admissible: `u_s \in T_{x_s}`.
+        r"""
+        Test each prescribed velocity against the active facet normals.
 
-        This is necessary and sufficient for exact interpolation by *some*
-        tangential polynomial field, at any degree.  With rational data and
-        ``tolerance = 0`` the test is exact.
+        INPUT:
+
+        - ``data`` -- velocity observations in the domain, as accepted by
+          :meth:`~hyperplane_arrangements.fit.InterpolationData.from_pairs`
+
+        - ``tolerance`` -- absolute tolerance on each normal pairing
+          (default: `0`, exact for rational data over ``QQ``)
+
+        OUTPUT:
+
+        A boolean. For distinct sites, compatibility is sufficient for
+        interpolation in some degree. At a repeated site the test checks
+        tangency of each velocity separately. :meth:`residual_floor` also
+        accounts for disagreement between the velocities.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: P = ConvexPolyhedralDomain([(-1, 0, 0)])
+            sage: P.is_compatible([((0, 1), (0, 2))])
+            True
+            sage: P.is_compatible([((0, 1), (1, 2))])
+            False
         """
         for point, velocity in InterpolationData.from_pairs(data):
             active = self.active_facets(point)
@@ -559,34 +768,112 @@ class ConvexPolyhedralDomain:
         return True
 
     def residual_floor(self, data: 'InterpolationData', *, exact=False):
-        r"""`\sum_s \|u_s - u_s^\top\|^2`, the exact minimum of the fitting error.
+        r"""
+        Return the minimum velocity sum of squared errors over all degrees.
 
-        At repeated sites the best common velocity is the orthogonal projection
-        of the site mean onto the common tangent space. Pass ``exact=True`` for
-        arithmetic over the exact coefficient field.
+        INPUT:
+
+        - ``data`` -- velocity observations, possibly at repeated sites
+
+        - ``exact`` -- boolean (default: ``False``). Compute over the
+          exact coefficient field if requested, otherwise in double precision.
+
+        ALGORITHM:
+
+        At each distinct site project the mean velocity onto the tangent
+        space. Sum the squared distances from the observations to their
+        projected means. Interpolation of these means realizes this bound.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: P = ConvexPolyhedralDomain([(-1, 0, 0)])
+            sage: data = [((0, 0), (3, 1)), ((0, 0), (0, 3))]
+            sage: P.residual_floor(data, exact=True)
+            11
         """
         return _velocity_residual_floor(self, data, exact=exact)
 
     def interpolation_degree_bound(self, data: 'InterpolationData', *,
                                    divergence_free: bool = False) -> int:
-        r"""Constructive degree bound for distinct sites in the cell closure.
+        r"""
+        Bound the degree of :meth:`lagrange_interpolant`.
 
-        The bound is `n - 1 + \max_s |J_s|`, where `J_s` indexes the facets
-        missing site `s`. For the divergence-free construction add `n-1`.
+        INPUT:
+
+        - ``data`` -- observations at distinct sites in the domain
+
+        - ``divergence_free`` -- boolean (default: ``False``). Use the
+          divergence-free construction in dimension at least two.
+
+        OUTPUT:
+
+        For `n>0` sites return `n-1+\max_s |J_s|`, where `J_s` indexes
+        the supporting hyperplanes missing site `s`. Add `n-1` for the
+        divergence-free construction. Empty data give zero. This bound
+        depends on the sites alone.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: vertices = [(0, 0), (1, 0), (0, 1)]
+            sage: P = ConvexPolyhedralDomain.from_vertices(vertices)
+            sage: data = [((1/2, 0), (1, 0)), ((1/3, 1/3), (1, 1))]
+            sage: P.interpolation_degree_bound(data)
+            4
+            sage: P.interpolation_degree_bound(data, divergence_free=True)
+            5
         """
         from ._interpolation import degree_bound
         return degree_bound(self, data, 0, divergence_free)
 
     def lagrange_interpolant(self, data: 'InterpolationData', direction=None, *,
                              divergence_free: bool = False) -> VectorField:
-        r"""Construct an exact tangential interpolant for compatible, distinct sites.
+        r"""
+        Interpolate compatible velocity data by a tangential polynomial field.
 
-        Each cardinal polynomial is multiplied by the normalized product of
-        facets missing its site. With ``divergence_free=True`` (`d \ge 2`),
-        the squared cardinal and a skew-symmetric matrix potential give a
-        divergence-free field. Both constructions satisfy
-        :meth:`interpolation_degree_bound`. An optional projection direction
-        must give distinct scalar coordinates at the sites.
+        INPUT:
+
+        - ``data`` -- velocities at distinct sites in the domain, with
+          coordinates and velocities in its coefficient field
+
+        - ``direction`` -- optional vector giving distinct scalar projections
+          of the sites. By default a separating direction is chosen.
+
+        - ``divergence_free`` -- boolean (default: ``False``). Require zero
+          divergence in dimension at least two.
+
+        OUTPUT: a :class:`~hyperplane_arrangements.vector_field.VectorField`
+
+        ALGORITHM:
+
+        Multiply each univariate cardinal polynomial in the projected
+        coordinate by normalized factors of the walls missing the site.
+        For zero divergence, square the cardinal and take the row-wise
+        divergence of a skew-symmetric matrix potential. Both constructions
+        satisfy :meth:`interpolation_degree_bound`.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: vertices = [(0, 0), (1, 0), (0, 1)]
+            sage: P = ConvexPolyhedralDomain.from_vertices(vertices)
+            sage: p = (1/2, 0)
+            sage: data = [(p, (2, 0))]
+            sage: g = P.lagrange_interpolant(data, divergence_free=True)
+            sage: P.evaluate_exact(g, p)
+            [2, 0]
+            sage: P.is_tangential(g), g.divergence() == 0
+            (True, True)
+
+        TESTS::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: P = ConvexPolyhedralDomain.whole_space(2)
+            sage: P.lagrange_interpolant([((1, 1), (0, 1))]*2)
+            Traceback (most recent call last):
+            ...
+            ValueError: sample points must be distinct
         """
         from ._interpolation import lagrange_interpolant
         return lagrange_interpolant(self, data, direction, 0, divergence_free)
@@ -595,19 +882,51 @@ class ConvexPolyhedralDomain:
     def fit(self, data, degree: int, *, method: str = 'restriction',
             basis: Optional[VectorFieldModule] = None, constraint=None,
             exact_ranks: bool = True, vorticity=()) -> FitReport:
-        r"""Least-squares fit at ``degree``, with exact rank diagnostics.
+        r"""
+        Fit a boundary-tangent polynomial field by least squares.
 
-        Solves `\min_c \|Ac - b\|^2` over the model space and reports
-        `\dim`, `\operatorname{rank} A` and `\operatorname{rank}[A\ b]`.  The
-        ranks answer the two questions the residual alone cannot: whether exact
-        interpolation is possible (`\operatorname{rank} A = \operatorname{rank}[A\ b]`)
-        and whether the minimiser is unique (`\operatorname{rank} A = \dim`).
+        INPUT:
 
-        ``basis`` fits inside a prescribed subspace instead -- for instance the
-        divergence-free or harmonic subspace of the tangential model. A named
-        differential subspace may also be selected directly via ``constraint``.
-        Planar scalar curl observations are pairs ``(point, omega)`` passed in
-        ``vorticity``. To fit curl alone, pass an empty velocity dataset.
+        - ``data`` -- velocities as accepted by
+          :meth:`~hyperplane_arrangements.fit.InterpolationData.from_pairs`.
+          Use ``[]`` for vorticity alone.
+
+        - ``degree`` -- total degree bound
+
+        - ``method`` -- basis construction (default: ``'restriction'``)
+
+        - ``basis`` -- optional prescribed basis in place of :meth:`basis`.
+          Its degree and tangency are the caller's responsibility.
+
+        - ``constraint`` -- optional differential constraint as in
+          :meth:`basis`. Supply either a constraint or an explicit basis.
+
+        - ``exact_ranks`` -- boolean (default: ``True``). Compute both
+          ranks exactly when the inputs and coefficient field permit it.
+
+        - ``vorticity`` -- optional planar observations ``(point, omega)``,
+          with `\omega=v_x-u_y`. A mapping is also accepted.
+
+        OUTPUT:
+
+        A :class:`~hyperplane_arrangements.fit.FitReport` with the fitted
+        field, sum of squared errors and rank diagnostics. The coefficients
+        come from a numerical minimum-norm least-squares solve. For exact
+        interpolation at unrestricted degree see :meth:`lagrange_interpolant`.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: vertices = [(0, 0), (1, 0), (0, 1)]
+            sage: P = ConvexPolyhedralDomain.from_vertices(vertices)
+            sage: data = [((1/3, 1/3), (1, 0))]
+            sage: r = P.fit(data, 2)
+            sage: r.row(), r.exact
+            ((2, 3, 2, 2), True)
+            sage: P.tangency_defect(r.field) < 1e-10
+            True
+            sage: P.fit([], 2, vorticity=[((1/3, 1/3), 1)]).interpolates
+            True
         """
         degree = index(degree)
         if basis is not None and constraint is not None:
@@ -616,36 +935,131 @@ class ConvexPolyhedralDomain:
         return _fit_basis(self, data, degree, model, vorticity=vorticity, exact_ranks=exact_ranks)
 
     def select_degree(self, data, degrees, *, method='restriction', constraint=None):
-        """Return (best degree, scores) by leaving out one velocity observation at a time."""
+        r"""
+        Select a degree by leaving out one velocity observation at a time.
+
+        For each candidate in ``degrees`` compute the root mean square norm
+        of held-out errors on ``data``. Each deletion removes all components
+        of one velocity. The options ``method`` and ``constraint`` select
+        the trial spaces as in :meth:`basis`.
+
+        OUTPUT:
+
+        A pair ``(best_degree, scores)``. The dictionary assigns infinity
+        when a deletion loses full column rank. The smallest minimizer wins
+        ties. If all scores are infinite, a :exc:`ValueError` is raised.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: P = ConvexPolyhedralDomain.whole_space(2)
+            sage: data = [((0, 0), (1, 2)), ((1, 0), (1, 2))]
+            sage: k, scores = P.select_degree(data, [0, 1])
+            sage: k, sorted(scores)
+            (0, [0, 1])
+        """
         from .degree_selection import select_degree
 
         return select_degree(self, data, degrees, method=method, constraint=constraint)
 
     def fit_to_tolerance(self, data, tolerance, *, method='restriction', constraint=None,
                          max_degree=None, exact=None):
-        """Fit at the least degree attaining the requested velocity SSE."""
+        r"""
+        Find the least degree attaining a prescribed sum of squared errors.
+
+        INPUT:
+
+        - ``data`` -- velocity observations, possibly at repeated sites
+
+        - ``tolerance`` -- finite nonnegative upper bound on the total
+          squared error
+
+        - ``method``, ``constraint`` -- trial space options as in :meth:`basis`
+
+        - ``max_degree`` -- optional inclusive cutoff. Required for general
+          differential constraints. The tangential and divergence-free
+          models have a constructive bound.
+
+        - ``exact`` -- optional boolean. By default use exact arithmetic
+          for exact data over an exact field. Zero tolerance requests
+          exact tests whenever possible. With ``exact=True``, binary
+          measurements are lifted to their represented rational values.
+
+        OUTPUT:
+
+        A :class:`~hyperplane_arrangements.fit.FitReport`. A tolerance below
+        :meth:`residual_floor` or unattained by the cutoff raises
+        :exc:`ValueError`.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: vertices = [(0, 0), (1, 0), (0, 1)]
+            sage: P = ConvexPolyhedralDomain.from_vertices(vertices)
+            sage: data = [((1/3, 1/3), (1, 0))]
+            sage: r = P.fit_to_tolerance(data, 0)
+            sage: r.degree, r.residual, r.exact
+            (2, 0, True)
+        """
         from .degree_selection import fit_to_tolerance
         return fit_to_tolerance(self, data, tolerance, method=method, constraint=constraint,
                                 max_degree=max_degree, exact=exact)
 
     def fit_table(self, data, scenarios: Iterable[Tuple[int, int]], *,
                   method: str = 'restriction', constraint=None) -> List[FitReport]:
-        """One :class:`FitReport` per ``(degree, number of observations)`` pair.
+        r"""
+        Fit prefixes of ``data`` in several degrees.
 
-        Reproduces the paper's rank tables in one call.
+        For each ``(degree, n)`` in ``scenarios`` apply :meth:`fit` to
+        the first ``n`` velocities, using the same ``method`` and
+        ``constraint``. Return the reports in scenario order.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: vertices = [(0, 0), (1, 0), (0, 1)]
+            sage: P = ConvexPolyhedralDomain.from_vertices(vertices)
+            sage: data = [((1/3, 1/3), (1, 0))]
+            sage: [r.row() for r in P.fit_table(data, [(1, 1), (2, 1)])]
+            [(1, 0, 0, 1), (2, 3, 2, 2)]
         """
         data = InterpolationData.from_pairs(data)
         return [self.fit(data[:n], deg, method=method, constraint=constraint) for deg, n in scenarios]
 
     # -- differential constraints -----------------------------------------
     def basis(self, degree: int, method: str = 'restriction', *, constraint=None) -> VectorFieldModule:
-        """A basis of the tangential fields annihilated by a differential operator.
+        r"""
+        Return a basis of tangential fields of bounded total degree.
 
-        ``constraint`` is one of ``'tangential'``, ``'divergence-free'``,
-        ``'curl-free'`` (planar only) or ``'harmonic'``.  These are vector
-        spaces, not `R`-submodules, so the result is a basis rather than a
-        generating set. A callable may also specify a linear operator returning
-        a scalar polynomial or a VectorField of polynomial components.
+        INPUT:
+
+        - ``degree`` -- degree bound on each component
+
+        - ``method`` -- ``'restriction'`` (default) uses the right kernel
+          of :meth:`boundary_matrix`. With ``'syzygy'``, use the graded
+          logarithmic module of the cone.
+
+        - ``constraint`` -- ``None`` (default) or ``'tangential'`` for the
+          full model. Choose ``'divergence-free'``, ``'curl-free'`` (planar)
+          or ``'harmonic'`` for a differential kernel. A callable may
+          specify a linear operator returning a polynomial or vector field.
+
+        OUTPUT:
+
+        A :class:`~hyperplane_arrangements.vector_field.VectorFieldModule`
+        whose elements form a vector space basis over the coefficient field.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: vertices = [(0, 0), (1, 0), (0, 1)]
+            sage: P = ConvexPolyhedralDomain.from_vertices(vertices)
+            sage: B = P.basis(2)
+            sage: len(B), all(P.is_tangential(g) for g in B)
+            (3, True)
+            sage: D = P.basis(2, constraint=lambda f: f.divergence())
+            sage: len(D)
+            1
         """
         degree = index(degree)
         base = self._tangential_basis(degree, method=method)
@@ -664,18 +1078,37 @@ class ConvexPolyhedralDomain:
         raise ValueError(f'unknown constraint {constraint!r}')
 
     def stream_function_basis(self, degree: int) -> VectorFieldModule:
-        r"""The planar divergence-free tangential fields, built directly.
+        r"""
+        Construct the planar divergence-free basis using stream functions.
 
-        For a convex polygon with `m` edges and `B = \prod_i h_i`, the map
-        `p \mapsto \nabla^\perp(Bp)` is an isomorphism from `R_{\le k+1-m}` onto
-        the divergence-free tangential fields of degree at most `k`, where
-        `\nabla^\perp \psi = (\partial_2\psi, -\partial_1\psi)`.  Hence the
-        dimension is `\binom{k+3-m}{2}`.
+        INPUT:
 
-        The product formula applies when the boundary is connected. On the
-        whole plane constants in the potential give the zero field. On a
-        strip the potential can take different constants on its two edges,
-        supplying one additional constant field along the strip.
+        - ``degree`` -- bound `k` on the degree of the vector field
+
+        OUTPUT:
+
+        A :class:`~hyperplane_arrangements.vector_field.VectorFieldModule`
+        of tangential fields with zero divergence.
+
+        ALGORITHM:
+
+        For a convex polygon with `m` edges let `B=\prod_i h_i`. Apply
+        `\nabla^\perp\psi=(\partial_y\psi,-\partial_x\psi)` to the
+        potentials `Bp` with `p` a monomial of degree at most `k+1-m`.
+        On the whole plane omit the constant potential. On a strip, add
+        a field along the strip to allow different constant potential
+        traces on the two edges.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: vertices = [(0, 0), (1, 0), (0, 1)]
+            sage: P = ConvexPolyhedralDomain.from_vertices(vertices)
+            sage: B = P.stream_function_basis(3)
+            sage: len(B), all(g.divergence() == 0 for g in B)
+            (3, True)
+            sage: P.dimension(3, constraint='divergence-free') == len(B)
+            True
         """
         if self.d != 2:
             raise NotImplementedError('the stream-function construction is planar only')
@@ -701,16 +1134,22 @@ class ConvexPolyhedralDomain:
         return min(max(degree + 1, 0), self.m - 1)
 
     def curl_free_kernel_field(self) -> VectorField:
-        r"""`\nabla(B^2)` with `B = \prod_i h_i`: the explicit vorticity ambiguity.
+        r"""
+        Return a tangential gradient invisible to vorticity observations.
 
-        Vorticity data determine a field only up to a curl-free one, and this is
-        a concrete witness that the ambiguity is not empty *inside the tangential
-        model*: for `m \ge 1` the field `\nabla(B^2)` is nonzero, curl-free,
-        tangential, and vanishes identically on the boundary, so it is invisible
-        to any vorticity objective. Its degree is `2m - 1`, which is the degree
-        from which a vorticity fit on this domain has a global kernel direction.
+        For `B=\prod_i h_i`, the field `\nabla(B^2)` vanishes on the
+        boundary. It gives a kernel direction for every planar vorticity
+        fit containing that field. With `m>0` facets its degree over
+        `\QQ` is `2m-1`. A domain with no facets raises :exc:`ValueError`.
 
-        Raises :exc:`ValueError` on a domain with no facets, where `B = 1`.
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: vertices = [(0, 0), (1, 0), (0, 1)]
+            sage: P = ConvexPolyhedralDomain.from_vertices(vertices)
+            sage: g = P.curl_free_kernel_field()
+            sage: g.degree(), g.curl() == 0, P.is_tangential(g)
+            (5, True, True)
         """
         if self.m == 0:
             raise ValueError('a domain with no facets has B = 1 and no such field')
@@ -719,7 +1158,23 @@ class ConvexPolyhedralDomain:
                                            for q in range(self.d)]), self.S)
 
     def stream_function_dimension(self, degree: int) -> int:
-        """Dimension of the stream-function basis, including the plane and strips."""
+        r"""
+        Count the fields in :meth:`stream_function_basis` at ``degree``.
+
+        For a polygon with `m` edges this is `\binom{k+3-m}{2}` for
+        `k\geq m-1` and zero for smaller `k`. The plane and strips
+        also have constant fields.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: strip = ConvexPolyhedralDomain([(-1, 0, 0), (1, 0, -1)])
+            sage: strip.stream_function_dimension(0)
+            1
+            sage: plane = ConvexPolyhedralDomain.whole_space(2)
+            sage: plane.stream_function_dimension(0)
+            2
+        """
         if self.d != 2:
             raise NotImplementedError('the stream-function construction is planar only')
         degree = index(degree)
@@ -731,13 +1186,23 @@ class ConvexPolyhedralDomain:
 
     # -- boundary diagnostics ---------------------------------------------
     def boundary_leakage(self, field, samples_per_facet: int = 120, seed=None) -> np.ndarray:
-        r"""Sampled `|\xi \cdot n|` on the boundary.
+        r"""
+        Return sampled absolute normal velocities of ``field``.
 
-        A tangential field leaks only at the level of floating-point error, so
-        this is the numerical counterpart of the exact test
-        :meth:`is_tangential`.  For `d = 2` the samples are equally spaced along
-        each edge; for `d \ge 3` they are random convex combinations of the
-        vertices on each facet.
+        The one-dimensional NumPy array contains `|\xi\cdot n|` at
+        the points of :meth:`sample_boundary`, which accepts the same
+        ``samples_per_facet`` and ``seed``. For a divisibility test
+        on the entire boundary use :meth:`is_tangential`.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: vertices = [(0, 0), (1, 0), (0, 1)]
+            sage: P = ConvexPolyhedralDomain.from_vertices(vertices)
+            sage: g = P.stream_function_basis(2)[0]
+            sage: leak = P.boundary_leakage(g, samples_per_facet=5)
+            sage: len(leak), bool(leak.max() < 1e-12)
+            (15, True)
         """
         points, normals = self.sample_boundary(samples_per_facet, seed=seed)
         if len(points) == 0:
@@ -746,7 +1211,32 @@ class ConvexPolyhedralDomain:
         return np.abs(np.einsum('ij,ij->i', velocities, normals))
 
     def sample_boundary(self, samples_per_facet: int = 120, seed=None):
-        """Boundary sample points with their outward unit normals."""
+        r"""
+        Sample the boundary of a bounded polyhedron.
+
+        INPUT:
+
+        - ``samples_per_facet`` -- number of samples per facet (default:
+          `120`). An isolated vertex is returned once for a positive count.
+
+        - ``seed`` -- optional random seed for higher-dimensional faces
+
+        OUTPUT:
+
+        Two NumPy arrays of shape `(n,d)` containing points and outward
+        unit normals. Segment samples are equally spaced. On larger
+        facets use random convex combinations of the vertices.
+        Facets with fewer than `d` vertices are skipped.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: vertices = [(0, 0), (1, 0), (0, 1)]
+            sage: P = ConvexPolyhedralDomain.from_vertices(vertices)
+            sage: points, normals = P.sample_boundary(4)
+            sage: points.shape, normals.shape
+            ((12, 2), (12, 2))
+        """
         from .field_tools import _rng
 
         if self.m == 0:
@@ -779,10 +1269,22 @@ class ConvexPolyhedralDomain:
         return abs(value) <= (self.d + 1) * np.finfo(float).eps * scale
 
     def vertices(self, *, exact=False) -> List[Tuple]:
-        """Extreme points, as floats by default or as coefficient-field coordinates.
+        r"""
+        Return the extreme points as a list of coordinate tuples.
 
-        Use ``exact=True`` to retain rational distinctions below floating-point
-        precision. A nonpointed polyhedron has no extreme points.
+        By default coordinates are floats. Set ``exact=True`` to retain
+        coordinates over the base field. A polyhedron containing a line
+        has no extreme points.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: vertices = [(0, 0), (1, 0), (0, 1/3)]
+            sage: P = ConvexPolyhedralDomain.from_vertices(vertices)
+            sage: (0, 1/3) in P.vertices(exact=True)
+            True
+            sage: ConvexPolyhedralDomain.whole_space(2).vertices()
+            []
         """
         if not hasattr(self, '_vertices'):
             from sage.geometry.polyhedron.constructor import Polyhedron
@@ -813,7 +1315,20 @@ class ConvexPolyhedralDomain:
         return evaluate_affine_field(field, point, self.x, self.x0)
 
     def evaluate_exact(self, field, point) -> List:
-        """Evaluate an affine field at ``point`` over the base field."""
+        r"""
+        Return the values of the components of ``field`` at ``point``.
+
+        The result is a list over the coefficient field. A cone coordinate,
+        if present, is set to one.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: P = ConvexPolyhedralDomain.whole_space(2)
+            sage: x, y = P.x
+            sage: P.evaluate_exact([x+y, x*y], (1/2, 1/3))
+            [5/6, 1/6]
+        """
         if len(point) != self.d:
             raise ValueError(f'expected {self.d} coordinates per point')
         coordinates = tuple(_exact_scalar_in_field(c, self.K) for c in point)
@@ -827,7 +1342,23 @@ class ConvexPolyhedralDomain:
         return [self.K(c.subs(substitution)) for c in components]
 
     def evaluate(self, field, points) -> np.ndarray:
-        """Evaluate an affine field at one point or at many."""
+        r"""
+        Evaluate ``field`` at one point or an array of ``points``.
+
+        OUTPUT:
+
+        A floating-point NumPy array with one row per point and one
+        column per component. Evaluation uses the polynomial extension
+        outside the domain.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: P = ConvexPolyhedralDomain.whole_space(2)
+            sage: x, y = P.x
+            sage: P.evaluate([x+y, x*y], [(1, 2), (0, 3)]).tolist()
+            [[3.0, 2.0], [3.0, 0.0]]
+        """
         pts = np.asarray(points, dtype=float)
         if pts.ndim == 1 and not pts.size:
             return np.zeros((0, self.d))
@@ -862,22 +1393,44 @@ class ConvexPolyhedralDomain:
         return np.full(len(pts), float(polynomial), dtype=float)
 
     def vorticity(self, field, points) -> np.ndarray:
-        """Evaluate scalar vorticity ``dv/dx - du/dy`` of a planar field at ``points``."""
+        r"""
+        Evaluate `v_x-u_y` for a planar field `(u,v)`.
+
+        Return a one-dimensional NumPy array with one value per point.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: P = ConvexPolyhedralDomain.whole_space(2)
+            sage: x, y = P.x
+            sage: P.vorticity([-y, x], [(0, 0), (1, 0)]).tolist()
+            [2.0, 2.0]
+        """
         if self.d != 2:
             raise NotImplementedError('scalar vorticity is planar only')
         vf = field if isinstance(field, VectorField) else VectorField(list(field)[:self.d], self.S)
         return self._evaluate_scalar(vf.curl(), points, 2)
 
     def divergence(self, field, points) -> np.ndarray:
-        """Evaluate divergence of ``field`` at ``points``."""
+        r"""
+        Evaluate the divergence of ``field`` at ``points``.
+
+        Return a one-dimensional NumPy array with one value per point.
+
+        EXAMPLES::
+
+            sage: from hyperplane_arrangements import ConvexPolyhedralDomain
+            sage: P = ConvexPolyhedralDomain.whole_space(2)
+            sage: x, y = P.x
+            sage: P.divergence([x^2, y], [(0, 0), (1, 0)]).tolist()
+            [1.0, 3.0]
+        """
         vf = field if isinstance(field, VectorField) else VectorField(list(field)[:self.d], self.S)
         return self._evaluate_scalar(vf.divergence(), points, self.d)
 
     # -- display -----------------------------------------------------------
     def _repr_(self) -> str:
-        return repr(self)
-
-    def __repr__(self) -> str:
+        """Describe the ambient dimension and number of facets."""
         return (f'Convex polyhedral domain in R^{self.d} with {self.m} facet'
                 f'{"" if self.m == 1 else "s"}')
 

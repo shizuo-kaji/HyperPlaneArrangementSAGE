@@ -23,6 +23,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Check browser examples
+        run: node --test tests/web_examples.mjs
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Upload artifact
