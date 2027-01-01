@@ -2,7 +2,7 @@
 // adaptive 1-2-5 grid & arrowed axes, hover halos, right-angle markers, live coordinate
 // probe, double-click editing, right-click context hooks, and Fields pin authoring.
 
-import { Frac, gcdBig } from './rational.js';
+import { Frac } from './rational.js';
 import {
   formatFracClean,
   formatLineEq,
@@ -10,6 +10,7 @@ import {
   isLineActive,
   lineThroughPoints,
   makeLine,
+  nearestPrimitiveNormal,
   pointInPoly,
 } from './planar.js';
 import {
@@ -28,13 +29,24 @@ import {
   clampPointToComplex,
   createAreaParcel2D,
   defaultParcelSeed2D,
+  findCellsContaining,
   segmentWallExit2D,
 } from './field_fit.js';
 import { evalZieglerConic, zieglerEllipsePoints } from './presets.js';
 import { LINE_PALETTE } from './coning_view.js';
 import { escapeColor, hideCanvasTooltip, pivSpeedColor, prepCanvas, showCanvasTooltip } from './ui.js';
 
-function absBig(x) { return x < 0n ? -x : x; }
+function halton(index, base) {
+  let result = 0;
+  let f = 1 / base;
+  let i = index;
+  while (i > 0) {
+    result += f * (i % base);
+    i = Math.floor(i / base);
+    f /= base;
+  }
+  return result;
+}
 
 function heatColorDiverging(v, vmax) {
   const t = Math.max(-1, Math.min(1, v / (vmax || 1)));
@@ -87,16 +99,20 @@ function formatAxisTick(v, step) {
 export function createCanvasStage(canvas, store, callbacks) {
   const {
     baseCanvas = null,
+    areaChartCanvas = null,
     getContext,
     onLiveChange,
     onCommitChange,
     onSelectLine,
     onSelectPoint,
     onToggleChamber,
+    onSetChamberSelected,
     onHoverChange,
     onContextMenu,
     onDoubleClickEdit,
+    onInspectPin,
     onProbeChange,
+    onHeatmapScaleChange,
   } = callbacks;
 
   let width = 640;
@@ -114,13 +130,21 @@ export function createCanvasStage(canvas, store, callbacks) {
   let parcelProp = null;
   let parcelBase = null;
   let parcelCycle = 0;
+  let areaHistory = [];
+  let lastEscBase = 0;
+  let lastEscProp = 0;
+  let seamFlashUntil = 0;
+  let highlightMult = null;
   let lastParcelFitVer = -1;
   let lastParticleComplexKey = '';
   let cachedFieldKey = '';
   let cachedHeatmap = null;
   let cachedBaseFieldKey = '';
   let cachedBaseHeatmap = null;
+  let sharedHeatScale = { layer: 'none', symmetric: false, vmax: 1, clipped: false };
   let multBadgeRects = []; // [{ lineId, x, y, w, h, mult }]
+  const touchMap = new Map();
+  let pinchState = null;
 
   function baseScale() {
     return Math.min(width, height) / 6.2;
@@ -235,7 +259,7 @@ export function createCanvasStage(canvas, store, callbacks) {
     };
   }
 
-  function findConstructionPointAt(px, py, radius = 12) {
+  function findConstructionPointAt(px, py, radius = 16) {
     let best = null;
     let bestD = radius;
     for (const pt of store.state.points) {
@@ -375,13 +399,22 @@ export function createCanvasStage(canvas, store, callbacks) {
     return pt;
   }
 
+  function distToSegmentPx(px, py, x1, y1, x2, y2) {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const l2 = dx * dx + dy * dy;
+    if (l2 < 1e-6) return Math.hypot(px - x1, py - y1);
+    const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / l2));
+    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+  }
+
   function pinVectorEnd(pin) {
     return worldToPx(pin.x + pin.u * 0.42, pin.y + pin.v * 0.42);
   }
 
   function vortexHandlePos(pin) {
     const [cx, cy] = worldToPx(pin.x, pin.y);
-    const r = 22;
+    const r = 24;
     const ang = (pin.omega / 15) * Math.PI * 0.85 - Math.PI / 2;
     return [cx + Math.cos(ang) * r, cy + Math.sin(ang) * r, r];
   }
@@ -408,16 +441,13 @@ export function createCanvasStage(canvas, store, callbacks) {
         }
       }
     }
-    for (let i = 0; i < 110 && seeds.length < 130; i++) {
-      for (let attempt = 0; attempt < 24; attempt++) {
-        const rx = ((i * 0.6180339 + attempt * 0.371) % 1);
-        const ry = ((i * 0.3819661 + attempt * 0.713) % 1);
-        const x = x0 + rx * (x1 - x0);
-        const y = y0 + ry * (y1 - y0);
-        if (complex.cells.some((c) => pointInPoly(c.verts, x, y, 1e-3))) {
-          seeds.push([x, y]);
-          break;
-        }
+    for (let i = 1; i <= 160 && seeds.length < 130; i++) {
+      const rx = halton(i, 2);
+      const ry = halton(i, 3);
+      const x = x0 + rx * (x1 - x0);
+      const y = y0 + ry * (y1 - y0);
+      if (complex.cells.some((c) => pointInPoly(c.verts, x, y, 1e-3))) {
+        seeds.push([x, y]);
       }
     }
     const mk = () => seeds.map((s, idx) => ({
@@ -450,7 +480,17 @@ export function createCanvasStage(canvas, store, callbacks) {
       const def = defaultParcelSeed2D(complex, s.velPins.length ? [] : s.vortexPins, s.velPins);
       cx = custom[0];
       cy = custom[1];
-      radius = def.radius * 0.9;
+      let minWall = Infinity;
+      for (const cell of complex.cells) {
+        for (const e of cell.edges) {
+          if (!e.isExterior) continue;
+          const ex = e.p1[0] - e.p0[0], ey = e.p1[1] - e.p0[1];
+          const l2 = ex * ex + ey * ey || 1;
+          const t = Math.max(0, Math.min(1, ((cx - e.p0[0]) * ex + (cy - e.p0[1]) * ey) / l2));
+          minWall = Math.min(minWall, Math.hypot(cx - (e.p0[0] + t * ex), cy - (e.p0[1] + t * ey)));
+        }
+      }
+      radius = Math.max(0.01, Math.min(def.radius * 0.9, Number.isFinite(minWall) ? 0.85 * minWall : def.radius * 0.9));
     } else {
       const def = defaultParcelSeed2D(complex, s.vortexPins, s.velPins);
       cx = def.center[0];
@@ -460,6 +500,9 @@ export function createCanvasStage(canvas, store, callbacks) {
     parcelProp = createAreaParcel2D(cx, cy, radius, 128, complex);
     parcelBase = createAreaParcel2D(cx, cy, radius, 128, complex);
     parcelCycle = 0;
+    lastEscBase = 0;
+    lastEscProp = 0;
+    areaHistory = [{ step: 0, prop: 1, base: 1, escBase: false, escProp: false }];
   }
 
   function estimateFieldSpeed(fit, complex) {
@@ -553,6 +596,17 @@ export function createCanvasStage(canvas, store, callbacks) {
         const dtP = (0.009 * span) / rms;
         advectAreaParcel2D(parcelProp, fit, complex, dtP);
         if (fs.compareUnconstrained && uncFit) advectAreaParcel2D(parcelBase, uncFit, complex, dtP);
+        const curEscProp = particles.filter((p) => p.escaped).length;
+        const curEscBase = baseParticles.filter((p) => p.escaped).length;
+        areaHistory.push({
+          step: parcelCycle + 1,
+          prop: parcelProp?.areaRatio ?? 1,
+          base: parcelBase?.areaRatio ?? 1,
+          escProp: curEscProp > lastEscProp,
+          escBase: curEscBase > lastEscBase,
+        });
+        lastEscProp = curEscProp;
+        lastEscBase = curEscBase;
       }
       parcelCycle++;
       if (parcelCycle >= 200) resetParcels(complex);
@@ -826,64 +880,83 @@ export function createCanvasStage(canvas, store, callbacks) {
 
     const layer = settings.scalarLayer;
     if (fit && layer !== 'none') {
-      const key = `${ctxData.fitVersion}|${isBaseline ? 'base' : 'prop'}|${layer}|${w}x${h}|${vp.panX.toFixed(3)},${vp.panY.toFixed(3)},${vp.zoom.toFixed(3)}`;
-      const curKey = isBaseline ? cachedBaseFieldKey : cachedFieldKey;
-      let curMap = isBaseline ? cachedBaseHeatmap : cachedHeatmap;
-      let curOff = isBaseline ? offscreenBase : offscreen;
-      if (key !== curKey || !curMap) {
+      const compareActive = Boolean(settings.compareUnconstrained && ctxData.uncFit);
+      const sharedKey = `${ctxData.fitVersion}|${layer}|${compareActive ? 1 : 0}|${w}x${h}|${vp.panX.toFixed(3)},${vp.panY.toFixed(3)},${vp.zoom.toFixed(3)}`;
+      if (sharedKey !== cachedFieldKey || !cachedHeatmap || (compareActive && !cachedBaseHeatmap)) {
         const step = 4;
         const gw = Math.ceil(w / step), gh = Math.ceil(h / step);
-        if (!curOff) curOff = typeof document !== 'undefined' ? document.createElement('canvas') : null;
-        if (curOff) {
-          curOff.width = gw; curOff.height = gh;
-          const octx = curOff.getContext('2d');
-          const img = octx.createImageData(gw, gh);
+        const sampleModel = (model) => {
           const vals = new Float32Array(gw * gh);
           const mask = new Uint8Array(gw * gh);
-          let vmax = 1e-6;
+          const mags = [];
           for (let gy = 0; gy < gh; gy++) {
             const py = (gy + 0.5) * step;
             for (let gx = 0; gx < gw; gx++) {
               const [wx, wy] = p2w((gx + 0.5) * step, py);
               let v = null;
-              if (layer === 'vorticity') v = fit.evalVorticity(wx, wy);
+              if (layer === 'vorticity') v = model.evalVorticity(wx, wy);
               else if (layer === 'speed') {
-                const vel = fit.evalVelocity(wx, wy);
+                const vel = model.evalVelocity(wx, wy);
                 v = vel ? Math.hypot(vel[0], vel[1]) : null;
               } else if (layer === 'divergence') {
-                const dv = fit.evalDivergence(wx, wy);
+                const dv = model.evalDivergence(wx, wy);
                 v = dv === null ? null : Math.abs(dv);
               }
               if (v !== null && Number.isFinite(v)) {
                 const idx = gy * gw + gx;
-                mask[idx] = 1; vals[idx] = v;
-                if (Math.abs(v) > vmax) vmax = Math.abs(v);
+                mask[idx] = 1;
+                vals[idx] = v;
+                mags.push(Math.abs(v));
               }
             }
           }
-          if (layer === 'vorticity') vmax = Math.max(vmax, 1.5);
-          if (layer === 'divergence') vmax = Math.max(vmax, 0.25);
+          return { vals, mask, mags };
+        };
+
+        const propData = sampleModel(ctxData.fieldFit);
+        const baseData = compareActive ? sampleModel(ctxData.uncFit) : null;
+        const allMags = baseData ? propData.mags.concat(baseData.mags) : propData.mags;
+        allMags.sort((a, b) => a - b);
+        const rawPeak = allMags.length ? allMags[allMags.length - 1] : 0;
+        const p99 = allMags.length ? allMags[Math.min(allMags.length - 1, Math.floor(allMags.length * 0.99))] : 0;
+        const floor = layer === 'vorticity' ? 1.5 : layer === 'divergence' ? 0.25 : 0.5;
+        const vmax = Math.max(floor, p99, 0.65 * rawPeak);
+        const clipped = rawPeak > vmax * 1.02;
+
+        const paintOffscreen = (data, offRef) => {
+          let cOff = offRef || (typeof document !== 'undefined' ? document.createElement('canvas') : null);
+          if (!cOff) return null;
+          cOff.width = gw;
+          cOff.height = gh;
+          const octx = cOff.getContext('2d');
+          const img = octx.createImageData(gw, gh);
           for (let i = 0; i < gw * gh; i++) {
-            if (!mask[i]) continue;
+            if (!data.mask[i]) continue;
             const [r, g, b, a] = layer === 'vorticity'
-              ? heatColorDiverging(vals[i], vmax)
-              : heatColorSequential(vals[i], vmax);
+              ? heatColorDiverging(data.vals[i], vmax)
+              : heatColorSequential(data.vals[i], vmax);
             const p = i * 4;
             img.data[p] = r; img.data[p + 1] = g; img.data[p + 2] = b; img.data[p + 3] = a;
           }
           octx.putImageData(img, 0, 0);
-          curMap = curOff;
-          if (isBaseline) {
-            offscreenBase = curOff;
-            cachedBaseHeatmap = curMap;
-            cachedBaseFieldKey = key;
-          } else {
-            offscreen = curOff;
-            cachedHeatmap = curMap;
-            cachedFieldKey = key;
-          }
+          return cOff;
+        };
+
+        offscreen = paintOffscreen(propData, offscreen);
+        cachedHeatmap = offscreen;
+        cachedFieldKey = sharedKey;
+        if (baseData) {
+          offscreenBase = paintOffscreen(baseData, offscreenBase);
+          cachedBaseHeatmap = offscreenBase;
+          cachedBaseFieldKey = sharedKey;
+        } else {
+          cachedBaseHeatmap = null;
+          cachedBaseFieldKey = '';
         }
+        sharedHeatScale = { layer, symmetric: layer === 'vorticity', vmax, clipped };
+        onHeatmapScaleChange?.(sharedHeatScale);
       }
+      const curMap = isBaseline ? cachedBaseHeatmap : cachedHeatmap;
       if (curMap) {
         ctx.save();
         ctx.imageSmoothingEnabled = true;
@@ -891,6 +964,10 @@ export function createCanvasStage(canvas, store, callbacks) {
         ctx.restore();
       }
     } else {
+      if (layer === 'none' && sharedHeatScale.layer !== 'none') {
+        sharedHeatScale = { layer: 'none', symmetric: false, vmax: 0, clipped: false };
+        onHeatmapScaleChange?.(sharedHeatScale);
+      }
       for (const cell of complex.cells) {
         ctx.beginPath();
         cell.verts.forEach(([x, y], i) => {
@@ -978,25 +1055,60 @@ export function createCanvasStage(canvas, store, callbacks) {
       ctx.restore();
     }
 
-    // Interior seams & solid exterior walls
-    for (const iface of complex.interfaces) {
-      if (iface.type !== 'edge') continue;
+    // Interior seams: show only when failing continuity, hovered, editing cells, or briefly flashed after C^r change
+    const nowMs = Date.now();
+    const showAllSeams = store.currentTool() === 'toggle-cells' || nowMs < seamFlashUntil;
+    const ifaceJumps = fit?.interfaceJumps || [];
+    complex.interfaces.forEach((iface, iIdx) => {
+      if (iface.type !== 'edge') return;
+      const jInfo = ifaceJumps.find((x) => x.c1 === iface.c1 && x.c2 === iface.c2 && Math.hypot(x.p0[0] - iface.p0[0], x.p0[1] - iface.p0[1]) < 1e-5);
+      const jumps = jInfo?.jumps || [0, 0, 0];
+      const reqOrd = settings.smoothness;
+      const brokenReq = reqOrd >= 0 && jumps.slice(0, reqOrd + 1).some((v) => v > 1e-4);
+      const brokenC0 = reqOrd < 0 && jumps[0] > 1e-4;
+      const isHovSeam = !isBaseline && hoverInfo?.kind === 'seam' && hoverInfo.idx === iIdx;
+      if (!showAllSeams && !brokenReq && !brokenC0 && !isHovSeam) return;
       const [x1, y1] = w2p(iface.p0[0], iface.p0[1]);
       const [x2, y2] = w2p(iface.p1[0], iface.p1[1]);
       ctx.save();
-      ctx.strokeStyle = settings.smoothness < 0 ? '#ce582a' : 'rgba(23, 47, 57, 0.55)';
-      ctx.lineWidth = settings.smoothness < 0 ? 2.1 : 1.5;
-      ctx.setLineDash([5, 4]);
+      if (brokenC0 || brokenReq) {
+        ctx.strokeStyle = '#ce582a';
+        ctx.lineWidth = isHovSeam ? 3.2 : 2.3;
+        ctx.setLineDash([5, 4]);
+      } else {
+        ctx.strokeStyle = isHovSeam ? '#006d66' : 'rgba(23, 47, 57, 0.45)';
+        ctx.lineWidth = isHovSeam ? 2.4 : 1.4;
+        ctx.setLineDash([4, 4]);
+      }
       ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
       ctx.restore();
-    }
-    for (const cell of complex.cells) {
-      for (const e of cell.edges) {
+    });
+
+    // Exterior walls colored by local normal leakage |ξ·n|
+    const wallScaleMax = Math.max(0.15, fit?.maxLeak ?? 0, ctxData.uncFit?.maxLeak ?? 0);
+    for (let cIdx = 0; cIdx < complex.cells.length; cIdx++) {
+      const cell = complex.cells[cIdx];
+      const edgeLeaks = fit?.cellEdgeLeaks?.[cIdx];
+      for (let eIdx = 0; eIdx < cell.edges.length; eIdx++) {
+        const e = cell.edges[eIdx];
         if (!e.isExterior) continue;
         const [x1, y1] = w2p(e.p0[0], e.p0[1]);
         const [x2, y2] = w2p(e.p1[0], e.p1[1]);
-        ctx.strokeStyle = '#172f39'; ctx.lineWidth = 2.6;
+        const leak = edgeLeaks ? edgeLeaks[eIdx] : 0;
+        const frac = leak > 1e-5 ? Math.min(1, leak / wallScaleMax) : 0;
+        ctx.save();
+        if (frac > 0.02) {
+          ctx.strokeStyle = escapeColor(false, 0.22 + 0.30 * frac);
+          ctx.lineWidth = 4.6 + 3.2 * frac;
+          ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+          ctx.strokeStyle = escapeColor(false, 0.85);
+          ctx.lineWidth = 2.6 + 1.2 * frac;
+        } else {
+          ctx.strokeStyle = '#172f39';
+          ctx.lineWidth = 2.6;
+        }
         ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+        ctx.restore();
       }
     }
 
@@ -1074,55 +1186,104 @@ export function createCanvasStage(canvas, store, callbacks) {
       ctx.restore();
     }
 
-    // Velocity & vortex pins (interactive on Proposed; subtle read-only on Baseline)
+    // Velocity & vortex pins (interactive on Proposed; subtle read-only on Baseline; muted hollow grey if outside Σ)
     ctx.save();
     if (isBaseline) ctx.globalAlpha = 0.55;
     for (const pin of store.state.velPins) {
+      const isOut = findCellsContaining(complex, pin.x, pin.y, 1e-5).length === 0;
       const isSel = !isBaseline && store.state.selectedPin?.kind === 'vel' && store.state.selectedPin.id === pin.id;
+      const isHovBody = !isBaseline && hoverInfo?.kind === 'pin' && hoverInfo.pinKind === 'vel' && hoverInfo.pinId === pin.id && hoverInfo.part === 'body';
+      const isHovTip = !isBaseline && hoverInfo?.kind === 'pin' && hoverInfo.pinKind === 'vel' && hoverInfo.pinId === pin.id && hoverInfo.part === 'tip';
       const [px, py] = w2p(pin.x, pin.y);
       const [tx, ty] = w2p(pin.x + pin.u * 0.42, pin.y + pin.v * 0.42);
+      const strokeCol = isOut ? '#94a3b8' : (isSel ? '#172f39' : '#006d66');
       ctx.save();
-      if (isSel) {
-        ctx.fillStyle = 'rgba(0, 109, 102, 0.14)';
-        ctx.beginPath(); ctx.arc(px, py, 13, 0, Math.PI * 2); ctx.fill();
+      if (isOut) ctx.setLineDash([4, 3]);
+      if (isSel || isHovBody) {
+        ctx.fillStyle = isHovBody ? 'rgba(0, 109, 102, 0.22)' : 'rgba(0, 109, 102, 0.14)';
+        ctx.beginPath(); ctx.arc(px, py, 14, 0, Math.PI * 2); ctx.fill();
       }
-      ctx.strokeStyle = isSel ? '#172f39' : '#006d66';
-      ctx.fillStyle = isSel ? '#172f39' : '#006d66';
-      ctx.lineWidth = isSel ? 3.0 : 2.3;
+      if (!isBaseline && !isOut) {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
+        ctx.lineWidth = isSel ? 6.0 : 5.0;
+        ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(tx, ty); ctx.stroke();
+        ctx.lineCap = 'butt';
+      }
+      ctx.strokeStyle = strokeCol;
+      ctx.fillStyle = strokeCol;
+      ctx.lineWidth = isSel ? 3.1 : 2.4;
       ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(tx, ty); ctx.stroke();
+      ctx.setLineDash([]);
       const ang = Math.atan2(ty - py, tx - px);
       ctx.beginPath();
       ctx.moveTo(tx, ty);
-      ctx.lineTo(tx - 9 * Math.cos(ang - 0.45), ty - 9 * Math.sin(ang - 0.45));
-      ctx.lineTo(tx - 9 * Math.cos(ang + 0.45), ty - 9 * Math.sin(ang + 0.45));
+      ctx.lineTo(tx - 9.5 * Math.cos(ang - 0.45), ty - 9.5 * Math.sin(ang - 0.45));
+      ctx.lineTo(tx - 9.5 * Math.cos(ang + 0.45), ty - 9.5 * Math.sin(ang + 0.45));
       ctx.closePath(); ctx.fill();
-      ctx.fillStyle = '#fff'; ctx.strokeStyle = isSel ? '#ce582a' : '#006d66'; ctx.lineWidth = isSel ? 2.6 : 2.0;
-      ctx.beginPath(); ctx.arc(px, py, isSel ? 6.5 : 5.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      if (!isBaseline) {
+        if (isHovTip || isSel) {
+          ctx.fillStyle = isHovTip ? 'rgba(206, 88, 42, 0.22)' : 'rgba(0, 109, 102, 0.14)';
+          ctx.beginPath(); ctx.arc(tx, ty, 12, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.fillStyle = isOut ? '#94a3b8' : (isHovTip ? '#ce582a' : (isSel ? '#172f39' : '#006d66'));
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.arc(tx, ty, 4.6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      }
+      ctx.fillStyle = '#fff';
+      ctx.strokeStyle = isOut ? '#94a3b8' : (isSel ? '#ce582a' : '#006d66');
+      ctx.lineWidth = isSel ? 2.8 : 2.2;
+      ctx.beginPath(); ctx.arc(px, py, isSel || isHovBody ? 7.2 : 6.8, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      if (!isBaseline && !isOut) {
+        ctx.fillStyle = isSel ? '#ce582a' : '#006d66';
+        ctx.beginPath(); ctx.arc(px, py, 2.1, 0, Math.PI * 2); ctx.fill();
+      }
       ctx.restore();
     }
 
     for (const pin of store.state.vortexPins) {
+      const isOut = findCellsContaining(complex, pin.x, pin.y, 1e-5).length === 0;
       const isSel = !isBaseline && store.state.selectedPin?.kind === 'vortex' && store.state.selectedPin.id === pin.id;
+      const isHovBody = !isBaseline && hoverInfo?.kind === 'pin' && hoverInfo.pinKind === 'vortex' && hoverInfo.pinId === pin.id && hoverInfo.part === 'body';
+      const isHovSpin = !isBaseline && hoverInfo?.kind === 'pin' && hoverInfo.pinKind === 'vortex' && hoverInfo.pinId === pin.id && hoverInfo.part === 'spin';
       const [cx, cy] = w2p(pin.x, pin.y);
-      const r = 22;
+      const r = 24;
       const ang = (pin.omega / 15) * Math.PI * 0.85 - Math.PI / 2;
       const hx = cx + Math.cos(ang) * r, hy = cy + Math.sin(ang) * r;
-      const col = pin.omega >= 0 ? '#ce582a' : '#18566c';
+      const col = isOut ? '#94a3b8' : (pin.omega >= 0 ? '#ce582a' : '#18566c');
       ctx.save();
-      ctx.strokeStyle = col; ctx.lineWidth = isSel ? 2.4 : 1.7; ctx.setLineDash([4, 3]);
+      if (isSel || isHovBody) {
+        ctx.fillStyle = isOut ? 'rgba(148, 163, 184, 0.2)' : (pin.omega >= 0 ? 'rgba(206, 88, 42, 0.16)' : 'rgba(24, 86, 108, 0.16)');
+        ctx.beginPath(); ctx.arc(cx, cy, 14, 0, Math.PI * 2); ctx.fill();
+      }
+      if (isHovSpin) {
+        ctx.strokeStyle = pin.omega >= 0 ? 'rgba(206, 88, 42, 0.24)' : 'rgba(24, 86, 108, 0.24)';
+        ctx.lineWidth = 10;
+        ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.stroke();
+      }
+      ctx.strokeStyle = col; ctx.lineWidth = isSel || isHovSpin ? 2.5 : 1.8; ctx.setLineDash([4, 3]);
       ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.stroke();
       ctx.setLineDash([]);
-      ctx.beginPath(); ctx.arc(cx, cy, 12, 0.2, Math.PI * 1.45, false);
+      ctx.beginPath(); ctx.arc(cx, cy, 12.5, 0.2, Math.PI * 1.45, false);
       ctx.strokeStyle = col; ctx.lineWidth = 2.0; ctx.stroke();
       const tipAng = pin.omega >= 0 ? Math.PI * 1.45 : 0.2;
       ctx.fillStyle = col;
-      ctx.beginPath(); ctx.arc(cx + 12 * Math.cos(tipAng), cy + 12 * Math.sin(tipAng), 2.7, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#fff'; ctx.strokeStyle = isSel ? '#172f39' : col; ctx.lineWidth = isSel ? 2.6 : 1.8;
-      ctx.beginPath(); ctx.arc(cx, cy, 5.2, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.beginPath(); ctx.arc(cx + 12.5 * Math.cos(tipAng), cy + 12.5 * Math.sin(tipAng), 2.8, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.strokeStyle = isSel ? '#172f39' : col; ctx.lineWidth = isSel ? 2.8 : 2.1;
+      ctx.beginPath(); ctx.arc(cx, cy, isSel || isHovBody ? 6.8 : 6.4, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
       if (!isBaseline) {
-        ctx.fillStyle = col; ctx.beginPath(); ctx.arc(hx, hy, 5.0, 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.4; ctx.stroke();
-        const wLabel = `ω=${pin.omega.toFixed(1)}`;
+        if (!isOut) {
+          ctx.fillStyle = isSel ? '#172f39' : col;
+          ctx.beginPath(); ctx.arc(cx, cy, 2.0, 0, Math.PI * 2); ctx.fill();
+        }
+        if (isHovSpin) {
+          ctx.fillStyle = pin.omega >= 0 ? 'rgba(206, 88, 42, 0.25)' : 'rgba(24, 86, 108, 0.25)';
+          ctx.beginPath(); ctx.arc(hx, hy, 12, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.fillStyle = col; ctx.beginPath(); ctx.arc(hx, hy, isHovSpin ? 6.8 : 6.0, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.6; ctx.stroke();
+        const wLabel = isOut ? `ω=${pin.omega.toFixed(1)} (out)` : `ω=${pin.omega.toFixed(1)}`;
         ctx.font = '700 10px ui-monospace, Consolas, monospace';
         const lw = ctx.measureText(wLabel).width;
         const lx = cx - lw / 2 - 4, ly = cy - r - 17;
@@ -1134,35 +1295,6 @@ export function createCanvasStage(canvas, store, callbacks) {
       ctx.restore();
     }
     ctx.restore();
-
-    // Crisp top-right HUD card showing ONLY this panel's own metrics
-    if (fit) {
-      const esc = (tracerList || []).filter((p) => p.escaped).length;
-      const tot = (tracerList || []).length;
-      const aRatio = parcel?.areaRatio ?? 1;
-      const leakStr = fit.maxLeak < 1e-10 ? '<1e-10' : fit.maxLeak.toExponential(1);
-      const hudLines = [
-        { txt: `A/A₀  ${aRatio.toFixed(3)}`, col: Math.abs(aRatio - 1) < 0.02 ? '#006d66' : '#c2410c' },
-        { txt: `Esc   ${esc}/${tot}`, col: esc > 0 ? escapeColor(false, 1) : '#006d66' },
-        { txt: `|ξ·n| ${leakStr}`, col: fit.maxLeak < 1e-8 ? '#006d66' : escapeColor(false, 1) },
-      ];
-      ctx.save();
-      ctx.font = '700 10.2px ui-monospace, Consolas, monospace';
-      const maxTw = Math.max(...hudLines.map((l) => ctx.measureText(l.txt).width));
-      const bw = maxTw + 16;
-      const bh = hudLines.length * 15 + 10;
-      const bx = w - bw - 8;
-      const by = 8;
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
-      ctx.strokeStyle = '#d5dfdc';
-      ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 7); ctx.fill(); ctx.stroke();
-      hudLines.forEach((l, i) => {
-        ctx.fillStyle = l.col;
-        ctx.fillText(l.txt, bx + 8, by + 15.5 + i * 15);
-      });
-      ctx.restore();
-    }
   }
 
   function drawFieldsLayer(ctx, ctxData) {
@@ -1204,6 +1336,88 @@ export function createCanvasStage(canvas, store, callbacks) {
       parcel: parcelProp,
       isBaseline: false,
     });
+  }
+
+  function drawAreaChart(ctxData) {
+    if (!areaChartCanvas || store.state.mode !== 'fields' || store.state.fieldDim !== '2d') return;
+    if (areaChartCanvas.closest('#fld-area-chart-wrap')?.hidden) return;
+    const rect = areaChartCanvas.getBoundingClientRect?.();
+    const dpr = Math.min((typeof window !== 'undefined' ? window.devicePixelRatio : 1) || 1, 2);
+    const w = Math.max(220, Math.round(rect?.width || areaChartCanvas.clientWidth || 640));
+    const h = Math.max(48, Math.round(rect?.height || areaChartCanvas.clientHeight || 58));
+    if (areaChartCanvas.width !== Math.round(w * dpr) || areaChartCanvas.height !== Math.round(h * dpr)) {
+      areaChartCanvas.width = Math.round(w * dpr);
+      areaChartCanvas.height = Math.round(h * dpr);
+    }
+    const ctx = areaChartCanvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    const compare = Boolean(store.state.fieldSettings.compareUnconstrained && ctxData?.uncFit);
+    let minV = 0.85, maxV = 1.15;
+    for (const pt of areaHistory) {
+      minV = Math.min(minV, pt.prop, compare ? pt.base : 1);
+      maxV = Math.max(maxV, pt.prop, compare ? pt.base : 1);
+    }
+    const padV = Math.max(0.04, 0.12 * (maxV - minV));
+    minV -= padV; maxV += padV;
+
+    const ml = 42, mr = 12, mt = 8, mb = 14;
+    const pw = Math.max(10, w - ml - mr);
+    const ph = Math.max(10, h - mt - mb);
+    const xOf = (step) => ml + (step / 165) * pw;
+    const yOf = (val) => mt + (1 - (val - minV) / Math.max(1e-6, maxV - minV)) * ph;
+
+    // 1.000 reference line
+    ctx.save();
+    ctx.strokeStyle = '#cbd5d3';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 3]);
+    const y1 = yOf(1);
+    ctx.beginPath(); ctx.moveTo(ml, y1); ctx.lineTo(w - mr, y1); ctx.stroke();
+    ctx.restore();
+
+    // Y ticks
+    ctx.font = '600 9.5px ui-monospace, Consolas, monospace';
+    ctx.fillStyle = '#50656e';
+    ctx.textAlign = 'right';
+    ctx.fillText(maxV.toFixed(2), ml - 5, mt + 7);
+    ctx.fillText('1.00', ml - 5, y1 + 3);
+    ctx.fillText(minV.toFixed(2), ml - 5, h - mb + 2);
+    ctx.textAlign = 'left';
+
+    if (compare && areaHistory.length >= 2) {
+      ctx.save();
+      ctx.strokeStyle = escapeColor(false, 0.9);
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([5, 3]);
+      ctx.beginPath();
+      areaHistory.forEach((pt, idx) => {
+        const x = xOf(pt.step), y = yOf(pt.base);
+        if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+      ctx.restore();
+      // Escape event markers
+      ctx.fillStyle = escapeColor(false, 0.9);
+      for (const pt of areaHistory) {
+        if (!pt.escBase) continue;
+        ctx.beginPath(); ctx.arc(xOf(pt.step), h - 6, 2.5, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+
+    if (areaHistory.length >= 2) {
+      ctx.save();
+      ctx.strokeStyle = '#006d66';
+      ctx.lineWidth = 2.1;
+      ctx.beginPath();
+      areaHistory.forEach((pt, idx) => {
+        const x = xOf(pt.step), y = yOf(pt.prop);
+        if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+      ctx.restore();
+    }
   }
 
   function drawBaseline2D(ctxData) {
@@ -1566,6 +1780,12 @@ export function createCanvasStage(canvas, store, callbacks) {
           ctx.strokeStyle = '#d97706'; ctx.lineWidth = 2.0;
           ctx.beginPath(); ctx.arc(px, py, k >= 3 ? 11.2 : 7.0, 0, Math.PI * 2); ctx.stroke();
         }
+        if (mode === 'chambers' && highlightMult !== null && k === highlightMult) {
+          ctx.save();
+          ctx.strokeStyle = '#006d66'; ctx.lineWidth = 2.6;
+          ctx.beginPath(); ctx.arc(px, py, k >= 3 ? 13.5 : 9.0, 0, Math.PI * 2); ctx.stroke();
+          ctx.restore();
+        }
         if (k >= 3) {
           ctx.fillStyle = k >= 4 ? '#b91c1c' : '#ce582a';
           ctx.beginPath(); ctx.arc(px, py, 8.2, 0, Math.PI * 2); ctx.fill();
@@ -1621,8 +1841,8 @@ export function createCanvasStage(canvas, store, callbacks) {
           ctx.beginPath(); ctx.arc(px, py, 13, 0, Math.PI * 2); ctx.fill();
         }
         ctx.fillStyle = col;
-        ctx.beginPath(); ctx.arc(px, py, isMovable ? 5.6 : 4.2, 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.6; ctx.stroke();
+        ctx.beginPath(); ctx.arc(px, py, isMovable ? 6.4 : 4.6, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.7; ctx.stroke();
 
         if (store.state.viewPrefs.showLabels && pt.label) {
           ctx.font = '700 11.5px "Segoe UI", sans-serif';
@@ -1659,10 +1879,15 @@ export function createCanvasStage(canvas, store, callbacks) {
         const [pvx, pvy] = worldToPx(handles.pivot[0], handles.pivot[1]);
         ctx.fillStyle = '#fff'; ctx.strokeStyle = '#d97706'; ctx.lineWidth = 2.0;
         ctx.beginPath(); ctx.arc(pvx, pvy, 4.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-        for (const hPt of [handles.h1, handles.h2]) {
+        for (const [hIdx, hPt] of [handles.h1, handles.h2].entries()) {
           const [hx, hy] = worldToPx(hPt[0], hPt[1]);
-          ctx.fillStyle = '#fff'; ctx.strokeStyle = '#006d66'; ctx.lineWidth = 2.2;
-          ctx.beginPath(); ctx.arc(hx, hy, 6.0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          const isHovRot = hoverInfo?.kind === 'rot-handle' && hoverInfo.idx === hIdx;
+          if (isHovRot) {
+            ctx.fillStyle = 'rgba(0, 109, 102, 0.22)';
+            ctx.beginPath(); ctx.arc(hx, hy, 13, 0, Math.PI * 2); ctx.fill();
+          }
+          ctx.fillStyle = '#fff'; ctx.strokeStyle = '#006d66'; ctx.lineWidth = isHovRot ? 2.8 : 2.2;
+          ctx.beginPath(); ctx.arc(hx, hy, isHovRot ? 7.2 : 6.4, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
         }
       }
     }
@@ -1716,6 +1941,7 @@ export function createCanvasStage(canvas, store, callbacks) {
 
     if (mode === 'fields' && store.state.fieldDim === '2d') {
       drawBaseline2D(ctxData);
+      drawAreaChart(ctxData);
     }
   }
 
@@ -1725,23 +1951,44 @@ export function createCanvasStage(canvas, store, callbacks) {
   }
 
   function hitTestFields(px, py) {
+    const sel = store.state.selectedPin;
+    const candidates = [];
+    const add = (kind, part, pin, dist, priority) => {
+      const selBonus = sel && ((sel.kind === 'vortex') === kind.startsWith('vortex')) && sel.id === pin.id ? -2 : 0;
+      candidates.push({ kind, part, pin, score: dist + selBonus, priority });
+    };
+
     for (const pin of store.state.vortexPins) {
-      const [hx, hy] = vortexHandlePos(pin);
-      if (Math.hypot(px - hx, py - hy) <= 11) return { kind: 'vortex-spin', pin };
+      const [hx, hy, r] = vortexHandlePos(pin);
+      const [cx, cy] = worldToPx(pin.x, pin.y);
+      const dKnob = Math.hypot(px - hx, py - hy);
+      if (dKnob <= 17) add('vortex-spin', 'spin', pin, dKnob, 0);
+      const dBody = Math.hypot(px - cx, py - cy);
+      if (dBody <= 16) add('vortex-body', 'body', pin, dBody, 1);
+      const dRing = Math.abs(dBody - r);
+      if (dRing <= 7.5) add('vortex-spin', 'spin', pin, dRing + 6, 3);
     }
+
     for (const pin of store.state.velPins) {
+      const [cx, cy] = worldToPx(pin.x, pin.y);
       const [tx, ty] = pinVectorEnd(pin);
-      if (Math.hypot(px - tx, py - ty) <= 12) return { kind: 'vel-tip', pin };
+      const vecLen = Math.hypot(tx - cx, ty - cy);
+      const dTip = Math.hypot(px - tx, py - ty);
+      const dBody = Math.hypot(px - cx, py - cy);
+      if (vecLen < 12 && dBody > 9 && dBody <= 19) {
+        add('vel-tip', 'tip', pin, dBody, 0);
+      } else if (dTip <= 17) {
+        add('vel-tip', 'tip', pin, dTip, 0);
+      }
+      if (dBody <= 17) add('vel-body', 'body', pin, dBody, 1);
+      const dShaft = distToSegmentPx(px, py, cx, cy, tx, ty);
+      if (dShaft <= 9) add('vel-body', 'body', pin, dShaft + 5, 2);
     }
-    for (const pin of store.state.vortexPins) {
-      const [cx, cy] = worldToPx(pin.x, pin.y);
-      if (Math.hypot(px - cx, py - cy) <= 12) return { kind: 'vortex-body', pin };
-    }
-    for (const pin of store.state.velPins) {
-      const [cx, cy] = worldToPx(pin.x, pin.y);
-      if (Math.hypot(px - cx, py - cy) <= 12) return { kind: 'vel-body', pin };
-    }
-    return null;
+
+    if (!candidates.length) return null;
+    candidates.sort((a, b) => (a.score - b.score) || (a.priority - b.priority));
+    const best = candidates[0];
+    return { kind: best.kind, part: best.part, pin: best.pin };
   }
 
   function findBoundedChamberAt(wx, wy, analysis) {
@@ -1754,6 +2001,15 @@ export function createCanvasStage(canvas, store, callbacks) {
 
   function handlePointerDown(e) {
     if (e.button === 2) return; // right-click handled by contextmenu
+    if (
+      typeof document !== 'undefined' &&
+      document.activeElement &&
+      document.activeElement !== document.body &&
+      document.activeElement !== canvas &&
+      typeof document.activeElement.blur === 'function'
+    ) {
+      document.activeElement.blur();
+    }
     const ctxData = getContext();
     const analysis = ctxData?.analysis;
     if (!analysis) return;
@@ -1769,15 +2025,67 @@ export function createCanvasStage(canvas, store, callbacks) {
       return;
     }
 
+    if (e.pointerType === 'touch') {
+      touchMap.set(e.pointerId, [px, py]);
+      if (touchMap.size === 2) {
+        if (drag) {
+          const prev = drag;
+          drag = null;
+          snapGuide = null;
+          lastHudText = '';
+          const gestureKinds = new Set([
+            'paint-cells', 'move-point', 'move-line', 'rotate-line',
+            'vel-body', 'vel-tip', 'vortex-body', 'vortex-spin',
+          ]);
+          if (gestureKinds.has(prev.kind)) {
+            store.endGesture();
+            onCommitChange();
+          }
+        }
+        const pts = [...touchMap.values()];
+        const mx = 0.5 * (pts[0][0] + pts[1][0]);
+        const my = 0.5 * (pts[0][1] + pts[1][1]);
+        const dist = Math.max(12, Math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]));
+        const [wx0, wy0] = pxToWorld(mx, my);
+        pinchState = { dist0: dist, zoom0: store.state.viewport.zoom, wx0, wy0 };
+        return;
+      }
+    }
+
     if (mode === 'fields') {
       if (e.altKey || tool === 'toggle-cells') {
         const chIdx = findBoundedChamberAt(wx, wy, analysis);
         if (chIdx >= 0) {
-          onToggleChamber(chIdx);
-          drag = { kind: 'paint-cells', seen: new Set([chIdx]) };
+          const isAlready = (ctxData.selectedChamberIndices || []).includes(chIdx);
+          const shouldSelect = !isAlready;
+          store.beginGesture();
+          if (onSetChamberSelected) onSetChamberSelected(chIdx, shouldSelect, { deferCommit: true });
+          else onToggleChamber(chIdx);
+          drag = { kind: 'paint-cells', shouldSelect, seen: new Set([chIdx]) };
         } else {
-          drag = { kind: 'pan', startPx: px, startPy: py, panX0: store.state.viewport.panX, panY0: store.state.viewport.panY };
+          drag = { kind: 'pan', startPx: px, startPy: py, panX0: store.state.viewport.panX, panY0: store.state.viewport.panY, movedPx: 0 };
         }
+        return;
+      }
+      // Allow grabbing existing anchors, shafts, tips, and vortex rings in ANY pin tool
+      // (hold Shift with Velocity/Vortex tool to force placing a new pin nearby).
+      const hit = !(e.shiftKey && (tool === 'add-vel' || tool === 'add-vortex')) ? hitTestFields(px, py) : null;
+      if (hit) {
+        store.beginGesture();
+        if (hit.kind === 'vortex-spin') {
+          store.state.selectedPin = { kind: 'vortex', id: hit.pin.id };
+          drag = { kind: 'vortex-spin', pinId: hit.pin.id };
+        } else if (hit.kind === 'vortex-body') {
+          store.state.selectedPin = { kind: 'vortex', id: hit.pin.id };
+          drag = { kind: 'vortex-body', pinId: hit.pin.id, offX: hit.pin.x - wx, offY: hit.pin.y - wy };
+        } else if (hit.kind === 'vel-tip') {
+          store.state.selectedPin = { kind: 'vel', id: hit.pin.id };
+          drag = { kind: 'vel-tip', pinId: hit.pin.id };
+        } else if (hit.kind === 'vel-body') {
+          store.state.selectedPin = { kind: 'vel', id: hit.pin.id };
+          drag = { kind: 'vel-body', pinId: hit.pin.id, offX: hit.pin.x - wx, offY: hit.pin.y - wy };
+        }
+        onLiveChange();
         return;
       }
       if (tool === 'add-vel') {
@@ -1796,19 +2104,7 @@ export function createCanvasStage(canvas, store, callbacks) {
         onCommitChange();
         return;
       }
-      const hit = hitTestFields(px, py);
-      if (hit) {
-        store.beginGesture();
-        if (hit.kind === 'vortex-spin') { store.state.selectedPin = { kind: 'vortex', id: hit.pin.id }; drag = { kind: 'vortex-spin', pinId: hit.pin.id }; }
-        else if (hit.kind === 'vortex-body') { store.state.selectedPin = { kind: 'vortex', id: hit.pin.id }; drag = { kind: 'vortex-body', pinId: hit.pin.id }; }
-        else if (hit.kind === 'vel-tip') { store.state.selectedPin = { kind: 'vel', id: hit.pin.id }; drag = { kind: 'vel-tip', pinId: hit.pin.id }; }
-        else if (hit.kind === 'vel-body') { store.state.selectedPin = { kind: 'vel', id: hit.pin.id }; drag = { kind: 'vel-body', pinId: hit.pin.id }; }
-        onLiveChange();
-        return;
-      }
-      store.state.selectedPin = null;
-      drag = { kind: 'pan', startPx: px, startPy: py, panX0: store.state.viewport.panX, panY0: store.state.viewport.panY };
-      onLiveChange();
+      drag = { kind: 'pan', startPx: px, startPy: py, panX0: store.state.viewport.panX, panY0: store.state.viewport.panY, movedPx: 0 };
       return;
     }
 
@@ -1966,7 +2262,7 @@ export function createCanvasStage(canvas, store, callbacks) {
 
     // --- Select / Move tool ---
     // 1. Dynamic construction points (highest priority)
-    const ptHit = findConstructionPointAt(px, py, 13);
+    const ptHit = findConstructionPointAt(px, py, 16);
     if (ptHit) {
       store.state.selectedPointId = ptHit.id;
       store.state.selectedLineId = null;
@@ -1985,7 +2281,7 @@ export function createCanvasStage(canvas, store, callbacks) {
       if (handles) {
         for (const hPt of [handles.h1, handles.h2]) {
           const [hx, hy] = worldToPx(hPt[0], hPt[1]);
-          if (Math.hypot(px - hx, py - hy) <= 12) {
+          if (Math.hypot(px - hx, py - hy) <= 16) {
             store.beginGesture();
             drag = { kind: 'rotate-line', lineId: selLine.id, pivot: handles.pivot, pivotFrac: handles.pivotFrac };
             return;
@@ -2050,6 +2346,23 @@ export function createCanvasStage(canvas, store, callbacks) {
       }
     }
 
+    if (e.pointerType === 'touch' && touchMap.has(e.pointerId)) {
+      touchMap.set(e.pointerId, [px, py]);
+      if (pinchState && touchMap.size === 2) {
+        const pts = [...touchMap.values()];
+        const mx = 0.5 * (pts[0][0] + pts[1][0]);
+        const my = 0.5 * (pts[0][1] + pts[1][1]);
+        const dist = Math.max(12, Math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]));
+        const vp = store.state.viewport;
+        vp.zoom = Math.max(0.22, Math.min(8.0, pinchState.zoom0 * (dist / pinchState.dist0)));
+        const sc = pxPerUnit();
+        vp.panX = pinchState.wx0 - (mx - width / 2) / sc;
+        vp.panY = pinchState.wy0 - (height / 2 - my) / sc;
+        draw();
+        return;
+      }
+    }
+
     if (!drag) {
       updateHoverTooltip(e.clientX, e.clientY, px, py, wx, wy, ctxData);
       if (pendingStep) draw();
@@ -2060,6 +2373,7 @@ export function createCanvasStage(canvas, store, callbacks) {
 
     if (drag.kind === 'pan') {
       const sc = pxPerUnit();
+      drag.movedPx = Math.max(drag.movedPx || 0, Math.hypot(px - drag.startPx, py - drag.startPy));
       store.state.viewport.panX = drag.panX0 - (px - drag.startPx) / sc;
       store.state.viewport.panY = drag.panY0 + (py - drag.startPy) / sc;
       draw();
@@ -2068,7 +2382,11 @@ export function createCanvasStage(canvas, store, callbacks) {
 
     if (drag.kind === 'paint-cells') {
       const chIdx = findBoundedChamberAt(wx, wy, analysis);
-      if (chIdx >= 0 && !drag.seen.has(chIdx)) { drag.seen.add(chIdx); onToggleChamber(chIdx); }
+      if (chIdx >= 0 && !drag.seen.has(chIdx)) {
+        drag.seen.add(chIdx);
+        if (onSetChamberSelected) onSetChamberSelected(chIdx, drag.shouldSelect, { deferCommit: true });
+        else onToggleChamber(chIdx);
+      }
       return;
     }
 
@@ -2083,7 +2401,7 @@ export function createCanvasStage(canvas, store, callbacks) {
     if (drag.kind === 'vel-body') {
       const pin = store.state.velPins.find((p) => p.id === drag.pinId);
       if (pin) {
-        const [cx, cy] = clampPointToComplex(ctxData.complex, wx, wy);
+        const [cx, cy] = clampPointToComplex(ctxData.complex, wx + (drag.offX || 0), wy + (drag.offY || 0));
         pin.x = cx; pin.y = cy;
         lastHudText = `vel @ (${cx.toFixed(2)}, ${cy.toFixed(2)})`;
         onLiveChange();
@@ -2105,7 +2423,7 @@ export function createCanvasStage(canvas, store, callbacks) {
     if (drag.kind === 'vortex-body') {
       const pin = store.state.vortexPins.find((p) => p.id === drag.pinId);
       if (pin) {
-        const [cx, cy] = clampPointToComplex(ctxData.complex, wx, wy);
+        const [cx, cy] = clampPointToComplex(ctxData.complex, wx + (drag.offX || 0), wy + (drag.offY || 0));
         pin.x = cx; pin.y = cy;
         lastHudText = `vortex @ (${cx.toFixed(2)}, ${cy.toFixed(2)})`;
         onLiveChange();
@@ -2249,18 +2567,7 @@ export function createCanvasStage(canvas, store, callbacks) {
       if (!nl) {
         const dx = wx - pv[0], dy = wy - pv[1];
         if (Math.hypot(dx, dy) < 1e-4) return;
-        const targetAngle = Math.atan2(dx, -dy);
-        const tx = Math.cos(targetAngle), ty = Math.sin(targetAngle);
-        let bestDot = -2, bestAB = [line.a, line.b];
-        for (let a = 0; a <= 5; a++) {
-          for (let b = -5; b <= 5; b++) {
-            if (a === 0 && b <= 0) continue;
-            if (gcdBig(BigInt(a), absBig(BigInt(b))) !== 1n) continue;
-            const dot = Math.abs((a * tx + b * ty) / Math.hypot(a, b));
-            if (dot > bestDot) { bestDot = dot; bestAB = [a, b]; }
-          }
-        }
-        const [a, b] = bestAB;
+        const [a, b] = nearestPrimitiveNormal(dx, dy, 5);
         const c = drag.pivotFrac
           ? drag.pivotFrac[0].mul(new Frac(BigInt(a), 1n)).add(drag.pivotFrac[1].mul(new Frac(BigInt(b), 1n)))
           : new Frac(BigInt(Math.round((a * pv[0] + b * pv[1]) * 2)), 2n);
@@ -2275,11 +2582,21 @@ export function createCanvasStage(canvas, store, callbacks) {
     }
   }
 
-  function handlePointerUp() {
+  function handlePointerUp(e) {
+    if (e && e.pointerType === 'touch') {
+      touchMap.delete(e.pointerId);
+      if (touchMap.size < 2) pinchState = null;
+    }
     if (!drag) return;
     const finished = drag;
     drag = null;
     snapGuide = null;
+
+    if (finished.kind === 'paint-cells') {
+      store.endGesture();
+      onCommitChange();
+      return;
+    }
 
     if (finished.kind === 'add-vel') {
       lastHudText = '';
@@ -2320,6 +2637,12 @@ export function createCanvasStage(canvas, store, callbacks) {
       return;
     }
 
+    if (finished.kind === 'pan' && (finished.movedPx || 0) < 4 && store.state.mode === 'fields' && store.state.selectedPin !== null) {
+      store.state.selectedPin = null;
+      onLiveChange();
+      return;
+    }
+
     if (finished.kind === 'move-point' || finished.kind === 'move-line' || finished.kind === 'rotate-line' ||
         finished.kind === 'vel-body' || finished.kind === 'vel-tip' ||
         finished.kind === 'vortex-body' || finished.kind === 'vortex-spin') {
@@ -2342,17 +2665,47 @@ export function createCanvasStage(canvas, store, callbacks) {
 
     if (mode === 'fields') {
       const hit = hitTestFields(px, py);
-      if (hit?.kind === 'vel-body' || hit?.kind === 'vel-tip') {
+      if (hit) {
+        const pinKind = hit.kind.startsWith('vortex') ? 'vortex' : 'vel';
+        hoverInfo = { kind: 'pin', pinKind, pinId: hit.pin.id, part: hit.part };
         const p = hit.pin;
-        showCanvasTooltip(clientX, clientY, `Velocity pin (${p.x.toFixed(2)}, ${p.y.toFixed(2)}) → (${p.u.toFixed(2)}, ${p.v.toFixed(2)}). Drag anchor or tip.`);
-        canvas.style.cursor = 'grab';
+        const isOut = ctxData.complex && findCellsContaining(ctxData.complex, p.x, p.y, 1e-5).length === 0;
+        const outTag = isOut ? ' (outside Σ — ignored by fit)' : '';
+        if (pinKind === 'vel') {
+          showCanvasTooltip(
+            clientX, clientY,
+            `Velocity pin (${p.x.toFixed(2)}, ${p.y.toFixed(2)}) → (${p.u.toFixed(2)}, ${p.v.toFixed(2)})${outTag}. Drag anchor/shaft to move, tip dot to resize, double-click to edit.`,
+          );
+        } else {
+          showCanvasTooltip(
+            clientX, clientY,
+            `Vortex pin (${p.x.toFixed(2)}, ${p.y.toFixed(2)}) · ω = ∂v/∂x − ∂u/∂y = ${p.omega.toFixed(2)}${outTag}. Drag center to move, ring to spin, double-click to edit.`,
+          );
+        }
+        canvas.style.cursor = hit.part === 'body' ? 'move' : 'grab';
+        if (prev?.kind !== 'pin' || prev.pinKind !== pinKind || prev.pinId !== p.id || prev.part !== hit.part) draw();
         return;
       }
-      if (hit?.kind === 'vortex-body' || hit?.kind === 'vortex-spin') {
-        const p = hit.pin;
-        showCanvasTooltip(clientX, clientY, `Vortex pin (${p.x.toFixed(2)}, ${p.y.toFixed(2)}) · ω = ∂v/∂x − ∂u/∂y = ${p.omega.toFixed(2)}. Drag rim dot to spin.`);
-        canvas.style.cursor = 'grab';
-        return;
+      // Hover interior seam to reveal C^0 / C^1 / C^2 jump values
+      if (ctxData.complex?.interfaces?.length && ctxData.fieldFit?.interfaceJumps?.length) {
+        let bestIdx = -1, bestD = 12;
+        ctxData.complex.interfaces.forEach((iface, iIdx) => {
+          if (iface.type !== 'edge') return;
+          const [x1, y1] = worldToPx(iface.p0[0], iface.p0[1]);
+          const [x2, y2] = worldToPx(iface.p1[0], iface.p1[1]);
+          const d = distToSegmentPx(px, py, x1, y1, x2, y2);
+          if (d < bestD) { bestD = d; bestIdx = iIdx; }
+        });
+        if (bestIdx >= 0) {
+          const iface = ctxData.complex.interfaces[bestIdx];
+          const jRec = ctxData.fieldFit.interfaceJumps.find((x) => x.c1 === iface.c1 && x.c2 === iface.c2 && Math.hypot(x.p0[0] - iface.p0[0], x.p0[1] - iface.p0[1]) < 1e-5);
+          const js = (jRec?.jumps || [0, 0, 0]).map((v) => (v < 1e-10 ? '<1e-10' : v.toExponential(1)));
+          hoverInfo = { kind: 'seam', idx: bestIdx };
+          showCanvasTooltip(clientX, clientY, `Interior seam · C⁰: ${js[0]} · C¹: ${js[1]} · C²: ${js[2]}`);
+          canvas.style.cursor = 'help';
+          if (prev?.kind !== 'seam' || prev.idx !== bestIdx) draw();
+          return;
+        }
       }
       const chIdx = findBoundedChamberAt(wx, wy, analysis);
       if (chIdx >= 0 && store.currentTool() === 'toggle-cells') {
@@ -2393,7 +2746,7 @@ export function createCanvasStage(canvas, store, callbacks) {
     if (cross) {
       const k = cross.multiplicity;
       const wNote = cross.hasHighWeight ? ` · Σm = ${cross.totalWeight}` : '';
-      showCanvasTooltip(clientX, clientY, `(${formatFracClean(cross.x)}, ${formatFracClean(cross.y)}) · k = ${k} lines${wNote} · μ = −${k - 1} · saves ${cross.saving}`);
+      showCanvasTooltip(clientX, clientY, `(${formatFracClean(cross.x)}, ${formatFracClean(cross.y)}) · k = ${k} lines${wNote} · μ = +${cross.mu} · saves ${cross.saving}`);
       canvas.style.cursor = 'pointer';
       hoverInfo = { kind: 'crossing', key: cross.key };
       if (prevObjKey) { onHoverChange?.(); draw(); }
@@ -2404,13 +2757,18 @@ export function createCanvasStage(canvas, store, callbacks) {
     const selLine = store.state.lines.find((l) => l.id === store.state.selectedLineId);
     if (selLine && store.currentTool() === 'select') {
       const handles = getLineHandles(selLine, analysis);
-      if (handles && [handles.h1, handles.h2].some((hp) => {
-        const [hx, hy] = worldToPx(hp[0], hp[1]);
-        return Math.hypot(px - hx, py - hy) <= 11;
-      })) {
-        showCanvasTooltip(clientX, clientY, 'Drag to rotate (snaps to crossings & integer slopes).');
-        canvas.style.cursor = 'alias';
-        return;
+      if (handles) {
+        const hIdx = [handles.h1, handles.h2].findIndex((hp) => {
+          const [hx, hy] = worldToPx(hp[0], hp[1]);
+          return Math.hypot(px - hx, py - hy) <= 16;
+        });
+        if (hIdx >= 0) {
+          hoverInfo = { kind: 'rot-handle', idx: hIdx };
+          showCanvasTooltip(clientX, clientY, 'Drag to rotate (snaps to crossings & integer slopes).');
+          canvas.style.cursor = 'alias';
+          if (prev?.kind !== 'rot-handle' || prev.idx !== hIdx) draw();
+          return;
+        }
       }
     }
 
@@ -2434,9 +2792,16 @@ export function createCanvasStage(canvas, store, callbacks) {
   }
 
   function handleDoubleClick(e) {
-    if (!onDoubleClickEdit || store.state.mode === 'fields') return;
     const [px, py] = pointerCoords(e);
-    const pt = findConstructionPointAt(px, py, 13);
+    if (store.state.mode === 'fields') {
+      const hit = hitTestFields(px, py);
+      if (hit && onInspectPin) {
+        onInspectPin({ kind: hit.kind.startsWith('vortex') ? 'vortex' : 'vel', id: hit.pin.id });
+      }
+      return;
+    }
+    if (!onDoubleClickEdit) return;
+    const pt = findConstructionPointAt(px, py, 16);
     if (pt && pt.kind === 'free') { onDoubleClickEdit({ type: 'point', id: pt.id, clientX: e.clientX, clientY: e.clientY }); return; }
     const ln = findActiveLineAt(px, py, 11);
     if (ln) onDoubleClickEdit({ type: 'line', id: ln.id, clientX: e.clientX, clientY: e.clientY });
@@ -2496,10 +2861,10 @@ export function createCanvasStage(canvas, store, callbacks) {
   // Synchronized pan & zoom on the 2D Baseline companion canvas
   if (baseCanvas) {
     let baseDrag = null;
-    baseCanvas.style.touchAction = 'none';
     baseCanvas.style.cursor = 'grab';
     baseCanvas.addEventListener('pointerdown', (e) => {
       if (e.button === 2) return;
+      if (e.pointerType === 'touch' && typeof window !== 'undefined' && window.innerWidth <= 900) return;
       baseCanvas.setPointerCapture(e.pointerId);
       const rect = baseCanvas.getBoundingClientRect();
       baseDrag = {
@@ -2573,6 +2938,9 @@ export function createCanvasStage(canvas, store, callbacks) {
     }),
     clearPendingStep: () => { pendingStep = null; lastHudText = ''; },
     invalidateHeatmap: () => { cachedFieldKey = ''; cachedBaseFieldKey = ''; },
+    getHeatmapScale: () => sharedHeatScale,
+    flashSeams: (ms = 1600) => { seamFlashUntil = Date.now() + ms; },
+    setHighlightMultiplicity: (k) => { highlightMult = k; draw(); },
     zoomBy: (factor) => {
       store.state.viewport.zoom = Math.max(0.22, Math.min(8.0, store.state.viewport.zoom * factor));
       draw();

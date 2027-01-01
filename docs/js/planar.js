@@ -7,6 +7,7 @@ import {
   computeMinimalGenerators3D,
   computeRank2MultiExponents,
   gcdBig,
+  normalizeBigNormal,
   normalizeIntNormal,
   parseRational,
   saitoDiagnostic3D,
@@ -94,12 +95,10 @@ export function lineThroughPoints(p1, p2, opts = {}) {
 export function homogenizeLine(line) {
   const den = line.c.den;
   const num = line.c.num;
-  const n0 = BigInt(line.a) * den;
-  const n1 = BigInt(line.b) * den;
-  const n2 = -num;
-  const g = gcdBig(gcdBig(absBig(n0), absBig(n1)), absBig(n2));
-  const raw = [Number(n0 / g), Number(n1 / g), Number(n2 / g)];
-  return normalizeIntNormal(raw);
+  const reduced = normalizeBigNormal([BigInt(line.a) * den, BigInt(line.b) * den, -num]);
+  if (!reduced) return null;
+  const raw = reduced.map((x) => Number(x));
+  return raw.every(Number.isSafeInteger) ? raw : null;
 }
 
 export function formatCoeffTerm(coeff, varName, isFirst) {
@@ -169,25 +168,27 @@ export function coneNormals(lines, coned = true, infMultiplicity = 1) {
 }
 
 export function intersectLinesExact(l1, l2) {
-  const det = l1.a * l2.b - l1.b * l2.a;
-  if (det === 0) return null;
-  const detF = new Frac(BigInt(det), 1n);
-  const x = l1.c.mul(new Frac(BigInt(l2.b), 1n)).sub(l2.c.mul(new Frac(BigInt(l1.b), 1n))).div(detF);
-  const y = l2.c.mul(new Frac(BigInt(l1.a), 1n)).sub(l1.c.mul(new Frac(BigInt(l2.a), 1n))).div(detF);
+  const a1 = BigInt(l1.a), b1 = BigInt(l1.b);
+  const a2 = BigInt(l2.a), b2 = BigInt(l2.b);
+  const det = a1 * b2 - b1 * a2;
+  if (det === 0n) return null;
+  const detF = new Frac(det, 1n);
+  const x = l1.c.mul(new Frac(b2, 1n)).sub(l2.c.mul(new Frac(b1, 1n))).div(detF);
+  const y = l2.c.mul(new Frac(a1, 1n)).sub(l1.c.mul(new Frac(a2, 1n))).div(detF);
   return [x, y];
 }
 
 // --- Chamber lower-bound formulas (matching chamber_bounds.py) ---
 
-function det2(a, b) {
-  return a[0] * b[1] - a[1] * b[0];
+function det2Big(a, b) {
+  return BigInt(a[0]) * BigInt(b[1]) - BigInt(a[1]) * BigInt(b[0]);
 }
 
 export function isB2Type(normals2d) {
   if (normals2d.length !== 4) return false;
   const [a, b, c, d] = normals2d;
   for (const [a1, a2, a3, a4] of [[a, b, c, d], [a, c, b, d], [a, d, b, c]]) {
-    if (det2(a3, a1) * det2(a4, a2) + det2(a3, a2) * det2(a4, a1) === 0) return true;
+    if (det2Big(a3, a1) * det2Big(a4, a2) + det2Big(a3, a2) * det2Big(a4, a1) === 0n) return true;
   }
   return false;
 }
@@ -427,7 +428,7 @@ export function analyzeArrangement2D(lines, { coned = true, infMultiplicity = 1,
       multiplicity: k,
       totalWeight,
       hasHighWeight: totalWeight > k,
-      mu: -(k - 1),
+      mu: k - 1,
       saving: ((k - 1) * (k - 2)) / 2,
     });
   }
@@ -497,13 +498,24 @@ export function analyzeArrangement2D(lines, { coned = true, infMultiplicity = 1,
   const qBound = ordinaryPointLowerBound(m);
   const fourDoubleExact = m.length === 4 && m.every((v) => v === 2) ? (b2 ? 25 : 26) : null;
   const n3Exact = m.length === 3 ? minChamberN3(m) : null;
-  const certifiedLower = Math.max(subBound, ceilBound, fourDoubleExact || 0, n3Exact || 0);
+  // Yoshinaga's bound for k >= 4 parallel families all of multiplicity 2:
+  // chi(A, t) is constrained by exponents >= (k, k) => C >= 1 + 2k + k^2 = (k+1)^2 (when exact theorem applies:
+  // for k >= 5 all-two, exp sum = 2k and freeness/multiplicity bound gives >= 1 + 2k + k^2 = (k+1)^2).
+  const allTwoYoshinaga = m.length >= 5 && m.every((v) => v === 2) ? (m.length + 1) * (m.length + 1) : 0;
+  const certifiedLower = Math.max(subBound, ceilBound, fourDoubleExact || 0, n3Exact || 0, allTwoYoshinaga);
+  const isExactMinimum = Boolean(fourDoubleExact !== null || n3Exact !== null || certifiedLower === chamberCount);
 
-  // Per-line finite intersection count helper
+  // Per-line finite intersection count helper (shared across coincident merged line IDs)
   const crossingsByLineId = new Map();
-  for (const l of uniqueLines) crossingsByLineId.set(l.id, []);
+  for (const ul of uniqueLines) {
+    for (const mid of ul.mergedIds) crossingsByLineId.set(mid, []);
+  }
   for (const pt of points) {
     for (const lid of pt.lineIds) crossingsByLineId.get(lid)?.push(pt);
+  }
+  for (const ul of uniqueLines) {
+    const shared = crossingsByLineId.get(ul.id) || [];
+    for (const mid of ul.mergedIds) crossingsByLineId.set(mid, shared);
   }
 
   return {
@@ -528,6 +540,7 @@ export function analyzeArrangement2D(lines, { coned = true, infMultiplicity = 1,
     fourDoubleExact,
     n3Exact,
     certifiedLower,
+    isExactMinimum,
     crossingsByLineId,
     affineWeightTotal,
     totalWeight,
@@ -596,15 +609,17 @@ export function computeZieglerRestriction(normals, multiplicities, hPlaneIdx) {
     const w = multiplicities ? Math.max(0, Math.trunc(multiplicities[i] ?? 1)) : 1;
     if (w <= 0) continue;
     const a = normals[i];
-    const u = a[others[0]] * H[p] - a[p] * H[others[0]];
-    const v = a[others[1]] * H[p] - a[p] * H[others[1]];
-    if (u === 0 && v === 0) continue;
-    const norm = normalizeIntNormal([u, v, 0]);
-    if (!norm || (norm[0] === 0 && norm[1] === 0)) continue;
-    const key = `${norm[0]},${norm[1]}`;
+    const uBig = BigInt(a[others[0]]) * BigInt(H[p]) - BigInt(a[p]) * BigInt(H[others[0]]);
+    const vBig = BigInt(a[others[1]]) * BigInt(H[p]) - BigInt(a[p]) * BigInt(H[others[1]]);
+    if (uBig === 0n && vBig === 0n) continue;
+    const red = normalizeBigNormal([uBig, vBig]);
+    if (!red || (red[0] === 0n && red[1] === 0n)) continue;
+    const nu = Number(red[0]), nv = Number(red[1]);
+    if (!Number.isSafeInteger(nu) || !Number.isSafeInteger(nv)) continue;
+    const key = `${red[0]},${red[1]}`;
     const prev = byKey.get(key);
     if (prev) prev.w += w;
-    else byKey.set(key, { n: [norm[0], norm[1]], w });
+    else byKey.set(key, { n: [nu, nv], w });
     totalWeight += w;
   }
   const entries = [...byKey.values()];
@@ -651,6 +666,8 @@ function scoreCandidateOffsets(lines, targetLineId, scaleTick = 20, maxTick = 80
 export function reduceLineOffsets(lines, snapHalf = true) {
   const out = lines.map((l) => ({ ...cloneLine(l), kind: 'eq', p1Id: null, p2Id: null, pointId: null, refLineId: null }));
   const activeIds = out.filter(isLineActive).map((l) => l.id);
+  const countChambers = (arr) => analyzeArrangement2D(arr, { coned: false }).chamberCount;
+  let currentCount = countChambers(out);
   for (let pass = 0; pass < 3; pass++) {
     let changed = false;
     for (const id of activeIds) {
@@ -662,21 +679,26 @@ export function reduceLineOffsets(lines, snapHalf = true) {
           .filter((l) => isLineActive(l) && l.id !== id && l.a === line.a && l.b === line.b)
           .map((l) => l.c.toString()),
       );
-      const curTickF = line.c.mul(new Frac(20n, 1n));
-      let bestScore = curTickF.den === 1n ? (scores.get(Number(curTickF.num)) || 0) : 0;
+      const origC = line.c;
+      let bestCount = currentCount;
       let bestTick = null;
-      for (const [tick, sc] of scores.entries()) {
+      for (const [tick] of scores.entries()) {
         if (snapHalf && tick % 10 !== 0) continue;
         const candC = new Frac(BigInt(tick), 20n);
-        if (parallelUsed.has(candC.toString())) continue;
-        if (sc > bestScore) {
-          bestScore = sc;
+        if (parallelUsed.has(candC.toString()) || candC.eq(origC)) continue;
+        line.c = candC;
+        const candCount = countChambers(out);
+        if (candCount < bestCount) {
+          bestCount = candCount;
           bestTick = tick;
         }
       }
       if (bestTick !== null) {
         line.c = new Frac(BigInt(bestTick), 20n);
+        currentCount = bestCount;
         changed = true;
+      } else {
+        line.c = origC;
       }
     }
     if (!changed) break;
@@ -739,11 +761,23 @@ export function analyzeAdditionDeletion(lines, targetLineId, { coned = true, inf
   if (!target) return null;
 
   const targetMult = getLineMultiplicity(target);
-  const isMultStep = Boolean(target.active && targetMult >= 2);
+  const targetNormal = homogenizeLine(target);
+  if (!targetNormal) return null;
+  const targetKey = targetNormal.join(',');
+
+  // Check whether deleting the row leaves the merged hyperplane support unchanged
+  const rawWithoutRow = coneNormals(
+    lines.map((l) => (l.id === targetLineId ? { ...cloneLine(l), active: false } : cloneLine(l))),
+    coned,
+    infMultiplicity,
+  );
+  const mergedWithOtherRow = Boolean(target.active && rawWithoutRow.indexByKey.has(targetKey));
+  const isMultStep = Boolean(target.active && (targetMult >= 2 || mergedWithOtherRow));
+
   const linesWithH = lines.map((l) => (l.id === targetLineId ? { ...cloneLine(l), active: true } : cloneLine(l)));
   const linesWithoutH = lines.map((l) => {
     if (l.id !== targetLineId) return cloneLine(l);
-    if (isMultStep) return { ...cloneLine(l), active: true, multiplicity: targetMult - 1 };
+    if (target.active && targetMult >= 2) return { ...cloneLine(l), active: true, multiplicity: targetMult - 1 };
     return { ...cloneLine(l), active: false };
   });
 
@@ -752,10 +786,11 @@ export function analyzeAdditionDeletion(lines, targetLineId, { coned = true, inf
   const { normals: normalsA, multiplicities: multsA, planeMap: mapA, indexByKey: keyA, totalWeight: weightA, isWeighted } = coneA;
   const { normals: normalsAprime, multiplicities: multsAprime, totalWeight: weightAprime } = coneAprime;
 
-  const targetNormal = homogenizeLine(target);
-  if (!targetNormal) return null;
-  const hPlaneIdx = keyA.get(targetNormal.join(','));
+  const hPlaneIdx = keyA.get(targetKey);
   if (hPlaneIdx === undefined) return null;
+  const mergedMultA = multsA[hPlaneIdx] ?? targetMult;
+  const idxPrime = coneAprime.indexByKey.get(targetKey);
+  const mergedMultAprime = idxPrime !== undefined ? (multsAprime[idxPrime] ?? 0) : 0;
 
   const latA = computeIntersectionLattice3D(normalsA);
   const latAprime = computeIntersectionLattice3D(normalsAprime);
@@ -842,7 +877,7 @@ export function analyzeAdditionDeletion(lines, targetLineId, { coned = true, inf
     isTargetActive: target.active,
     isMultStep,
     isWeighted,
-    stepLabel: isMultStep ? `m(H): ${targetMult - 1} → ${targetMult}` : '0 → 1',
+    stepLabel: isMultStep ? `m(H): ${mergedMultAprime} → ${mergedMultA}` : '0 → 1',
     totalWeightA: weightA,
     totalWeightAprime: weightAprime,
     hPlaneIdx,
@@ -878,6 +913,27 @@ export function analyzeAdditionDeletion(lines, targetLineId, { coned = true, inf
 }
 
 // Fast combinatorial + Saito search for a line whose addition yields a Free coned/unconed arrangement.
+export function nearestPrimitiveNormal(dx, dy, maxCoord = 5) {
+  const r = Math.hypot(dx, dy);
+  if (r < 1e-9) return [1, 0];
+  const tx = -dy / r;
+  const ty = dx / r;
+  let bestDot = -2;
+  let bestAB = [1, 0];
+  for (let a = 0; a <= maxCoord; a++) {
+    for (let b = -maxCoord; b <= maxCoord; b++) {
+      if (a === 0 && b <= 0) continue;
+      if (gcdBig(BigInt(a), BigInt(Math.abs(b))) !== 1n) continue;
+      const dot = Math.abs((a * tx + b * ty) / Math.hypot(a, b));
+      if (dot > bestDot) {
+        bestDot = dot;
+        bestAB = [a, b];
+      }
+    }
+  }
+  return bestAB;
+}
+
 export function searchFreeAdditions2D(lines, { coned = true, limit = 8 } = {}) {
   const activeLines = lines.filter(isLineActive);
   const existingKeys = new Set(activeLines.map(lineKey));

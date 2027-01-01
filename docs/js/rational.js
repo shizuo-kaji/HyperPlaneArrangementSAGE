@@ -113,21 +113,29 @@ export function formatChiPolynomial(chi, varName = 't') {
   return terms.join('') || '0';
 }
 
-export function normalizeIntNormal(ints) {
-  if (!ints.every(Number.isSafeInteger)) return null;
-  let g = 0;
+export function normalizeBigNormal(ints) {
+  let g = 0n;
   for (const x of ints) {
-    const ax = Math.abs(x);
-    if (ax !== 0) g = g === 0 ? ax : Number(gcdBig(BigInt(g), BigInt(ax)));
+    const ax = absBig(x);
+    if (ax !== 0n) g = g === 0n ? ax : gcdBig(g, ax);
   }
-  if (g === 0) return null;
-  const reduced = ints.map((x) => x / g);
+  if (g === 0n) return null;
+  let reduced = ints.map((x) => x / g);
   for (const x of reduced) {
-    if (x !== 0) {
-      return x < 0 ? reduced.map((y) => -y) : reduced;
+    if (x !== 0n) {
+      if (x < 0n) reduced = reduced.map((y) => -y);
+      break;
     }
   }
   return reduced;
+}
+
+export function normalizeIntNormal(ints) {
+  if (!ints.every(Number.isSafeInteger)) return null;
+  const reduced = normalizeBigNormal(ints.map((x) => BigInt(x)));
+  if (!reduced) return null;
+  const out = reduced.map((x) => Number(x));
+  return out.every(Number.isSafeInteger) ? out : null;
 }
 
 // Exact rational RREF returning { pivots, rrefRows }

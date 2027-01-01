@@ -2,7 +2,7 @@
 // point-on-line snapping, and GeoGebra-style Algebra Input parser (DOM-free).
 
 import { Frac, gcdBig, parseRational } from './rational.js';
-import { formatFracClean, intersectLinesExact, lineThroughPoints, makeLine } from './planar.js';
+import { formatFracClean, homogenizeLine, intersectLinesExact, lineThroughPoints, makeLine } from './planar.js';
 
 const SUBSCRIPT_DIGITS = ['₀', '₁', '₂', '₃', '₄', '₅', '₆', '₇', '₈', '₉'];
 const SUPERSCRIPT_DIGITS = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
@@ -88,9 +88,11 @@ export function projectPointOntoLineExact(xIn, yIn, line) {
   const x = parseRational(xIn);
   const y = parseRational(yIn);
   if (!x || !y || !line) return null;
-  const a = new Frac(BigInt(line.a), 1n);
-  const b = new Frac(BigInt(line.b), 1n);
-  const denom = new Frac(BigInt(line.a * line.a + line.b * line.b), 1n);
+  const aBig = BigInt(line.a);
+  const bBig = BigInt(line.b);
+  const a = new Frac(aBig, 1n);
+  const b = new Frac(bBig, 1n);
+  const denom = new Frac(aBig * aBig + bBig * bBig, 1n);
   if (denom.isZero()) return [x, y];
   const t = line.c.sub(a.mul(x).add(b.mul(y))).div(denom);
   return [x.add(a.mul(t)), y.add(b.mul(t))];
@@ -102,10 +104,52 @@ function rationalConicPointsOnLine(hostLine) {
   if (hostLine.a === 1 && hostLine.b === 1 && hostLine.c.eq(new Frac(1n, 2n))) {
     return [
       { x: new Frac(3n, 4n), y: new Frac(-1n, 4n), label: 'on conic' },
-      { x: new Frac(0n, 1n), y: new Frac(1n, 2n), label: 'on conic' },
+      { x: new Frac(-1n, 2n), y: new Frac(1n, 1n), label: 'on conic' },
     ];
   }
   return [];
+}
+
+// Shared validated multiplicity-suffix parser for Algebra Input and inline editor.
+export function parseEquationWithMultiplicity(rawText) {
+  let eqBody = String(rawText ?? '').trim();
+  let parsedMult = null;
+  const bracketM = /\s*\[\s*m\s*=\s*(\d+)\s*\]\s*$/i.exec(eqBody);
+  if (bracketM) {
+    const val = Number(bracketM[1]);
+    if (!Number.isInteger(val) || val < 1 || val > 9) {
+      return { ok: false, error: 'Multiplicity [m=...] must be an integer from 1 to 9.' };
+    }
+    parsedMult = val;
+    eqBody = eqBody.slice(0, bracketM.index).trim();
+  } else {
+    const parenPowM = /^\((.+)\)\s*\^\s*(\d+)\s*$/.exec(eqBody);
+    if (parenPowM) {
+      const val = Number(parenPowM[2]);
+      if (!Number.isInteger(val) || val < 1 || val > 9) {
+        return { ok: false, error: 'Multiplicity ^m must be an integer from 1 to 9.' };
+      }
+      parsedMult = val;
+      eqBody = parenPowM[1].trim();
+    } else {
+      // Require whitespace before ^m so expressions like y = x^2 are not misread as multiplicity 2.
+      const powM = /\s+\^\s*(\d+)\s*$/.exec(eqBody);
+      if (powM) {
+        const val = Number(powM[1]);
+        if (!Number.isInteger(val) || val < 1 || val > 9) {
+          return { ok: false, error: 'Multiplicity ^m must be an integer from 1 to 9.' };
+        }
+        parsedMult = val;
+        eqBody = eqBody.slice(0, powM.index).trim();
+      }
+    }
+  }
+  const parsedLine = parseLinearEquation(eqBody);
+  if (!parsedLine) return { ok: false, error: 'Invalid linear equation.' };
+  if (!homogenizeLine(parsedLine)) {
+    return { ok: false, error: 'Equation coefficients exceed exact integer precision.' };
+  }
+  return { ok: true, line: parsedLine, multiplicity: parsedMult };
 }
 
 // Snap a dragged/placed point along hostLine to:
@@ -459,6 +503,7 @@ export function parseAlgebraInput(rawText, state) {
           existing.line2Id = null;
           existing.active = true;
           s.selectedPointId = existing.id;
+          s.selectedLineId = null;
         } else {
           const pt = makePoint(tup[0], tup[1], {
             id: s.nextPointId++,
@@ -467,6 +512,7 @@ export function parseAlgebraInput(rawText, state) {
           });
           s.points.push(pt);
           s.selectedPointId = pt.id;
+          s.selectedLineId = null;
         }
         resolveConstruction(s.points, s.lines);
       },
@@ -504,6 +550,7 @@ export function parseAlgebraInput(rawText, state) {
           s.lines.push(line);
           resolveConstruction(s.points, s.lines);
           s.selectedLineId = id;
+          s.selectedPointId = null;
         },
       };
     }
@@ -540,6 +587,7 @@ export function parseAlgebraInput(rawText, state) {
           });
           resolveConstruction(s.points, s.lines);
           s.selectedLineId = id;
+          s.selectedPointId = null;
         },
       };
     }
@@ -563,6 +611,7 @@ export function parseAlgebraInput(rawText, state) {
           s.points.push(pt);
           resolveConstruction(s.points, s.lines);
           s.selectedPointId = pt.id;
+          s.selectedLineId = null;
         },
       };
     }
@@ -584,6 +633,7 @@ export function parseAlgebraInput(rawText, state) {
           s.points.push(pt);
           resolveConstruction(s.points, s.lines);
           s.selectedPointId = pt.id;
+          s.selectedLineId = null;
         },
       };
     }
@@ -614,6 +664,7 @@ export function parseAlgebraInput(rawText, state) {
           if (target) {
             target.multiplicity = mVal;
             s.selectedLineId = target.id;
+            s.selectedPointId = null;
           }
         },
       };
@@ -640,59 +691,32 @@ export function parseAlgebraInput(rawText, state) {
   }
 
   // 3. Linear equation (optionally with label prefix "l2: x + y = 1" and trailing weight "^2" or "[m=2]")
-  let eqBody = body;
-  let parsedMult = null;
-  const bracketM = /\s*\[\s*m\s*=\s*(\d+)\s*\]\s*$/i.exec(eqBody);
-  if (bracketM) {
-    const val = Number(bracketM[1]);
-    if (!Number.isInteger(val) || val < 1 || val > 9) {
-      return { ok: false, error: 'Multiplicity [m=...] must be an integer from 1 to 9.' };
-    }
-    parsedMult = val;
-    eqBody = eqBody.slice(0, bracketM.index).trim();
-  } else {
-    const parenPowM = /^\((.+)\)\s*\^\s*(\d+)\s*$/.exec(eqBody);
-    if (parenPowM) {
-      const val = Number(parenPowM[2]);
-      if (!Number.isInteger(val) || val < 1 || val > 9) {
-        return { ok: false, error: 'Multiplicity ^m must be an integer from 1 to 9.' };
-      }
-      parsedMult = val;
-      eqBody = parenPowM[1].trim();
-    } else {
-      // Require whitespace before ^m so expressions like y = x^2 are not misread as multiplicity 2.
-      const powM = /\s+\^\s*(\d+)\s*$/.exec(eqBody);
-      if (powM) {
-        const val = Number(powM[1]);
-        if (!Number.isInteger(val) || val < 1 || val > 9) {
-          return { ok: false, error: 'Multiplicity ^m must be an integer from 1 to 9.' };
-        }
-        parsedMult = val;
-        eqBody = eqBody.slice(0, powM.index).trim();
-      }
-    }
-  }
-
-  const parsedLine = parseLinearEquation(eqBody);
-  if (parsedLine) {
+  const eqRes = parseEquationWithMultiplicity(body);
+  if (eqRes.ok) {
+    const parsedLine = eqRes.line;
+    const parsedMult = eqRes.multiplicity;
     return {
       ok: true,
       message: labelPrefix ? `Updated ${labelPrefix}` : (parsedMult && parsedMult > 1 ? `Added line (×${parsedMult})` : 'Added line'),
       mutate: (s) => {
         const existing = labelPrefix ? s.lines.find((l) => normalizeLabel(l.label) === normalizeLabel(labelPrefix)) : null;
         if (existing) {
+          const sameEq = existing.a === parsedLine.a && existing.b === parsedLine.b && existing.c.eq(parsedLine.c);
           existing.a = parsedLine.a;
           existing.b = parsedLine.b;
           existing.c = parsedLine.c;
           if (parsedMult !== null) existing.multiplicity = parsedMult;
-          existing.kind = 'eq';
-          existing.p1Id = null;
-          existing.p2Id = null;
-          existing.pointId = null;
-          existing.refLineId = null;
+          if (!sameEq) {
+            existing.kind = 'eq';
+            existing.p1Id = null;
+            existing.p2Id = null;
+            existing.pointId = null;
+            existing.refLineId = null;
+          }
           existing.active = true;
           existing.defined = true;
           s.selectedLineId = existing.id;
+          s.selectedPointId = null;
         } else {
           const id = s.nextLineId++;
           s.lines.push({
@@ -704,10 +728,14 @@ export function parseAlgebraInput(rawText, state) {
             defined: true,
           });
           s.selectedLineId = id;
+          s.selectedPointId = null;
         }
         resolveConstruction(s.points, s.lines);
       },
     };
+  }
+  if (/\^|\[m\s*=|exceed exact integer/i.test(body) || eqRes.error !== 'Invalid linear equation.') {
+    return { ok: false, error: eqRes.error };
   }
 
   return { ok: false, error: 'Could not parse input. Try e.g. y = 2x - 1 ^2, A = (1, 2), Weight(l1, 3), or Parallel(A, l1).' };

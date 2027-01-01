@@ -1,4 +1,4 @@
-// Shared UI, canvas, KaTeX, PRNG, and Legendre helpers (DOM-safe to import in Node).
+// Shared UI, canvas, PRNG, and Legendre helpers (DOM-safe to import in Node).
 
 export function prepCanvas(canvas) {
   const rect = canvas.getBoundingClientRect();
@@ -12,23 +12,6 @@ export function prepCanvas(canvas) {
   const ctx = canvas.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   return { ctx, w, h };
-}
-
-export function renderMath(root = document) {
-  if (!root?.querySelectorAll) return;
-  const elems = root.querySelectorAll('.math[data-tex]');
-  for (const el of elems) {
-    try {
-      if (!window.katex) {
-        el.textContent = el.dataset.tex;
-        continue;
-      }
-      const displayMode = el.classList.contains('formula-box');
-      window.katex.render(el.dataset.tex, el, { displayMode, throwOnError: false });
-    } catch {
-      el.textContent = el.dataset.tex;
-    }
-  }
 }
 
 export function prefersReducedMotion() {

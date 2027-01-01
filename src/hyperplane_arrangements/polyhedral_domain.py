@@ -303,7 +303,7 @@ class ConvexPolyhedralDomain(SageObject):
         coords = []
         for c in point:
             try:
-                coords.append(_to_field(c, self.K))
+                coords.append(_exact_scalar_in_field(c, self.K))
             except (TypeError, ValueError):
                 # Algebraic sites may live in a real extension of the facet field.
                 coords.append(c)

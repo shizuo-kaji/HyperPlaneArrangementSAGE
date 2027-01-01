@@ -11,7 +11,7 @@ Local Legendre coordinates
 --------------------------
 
 .. automodule:: hyperplane_arrangements.legendre_fit
-    :members: LocalLegendreField, exact_legendre_basis, fit_legendre
+    :members: LocalLegendreField, LegendreFitPlan, exact_legendre_basis, fit_legendre
 
 Choosing a degree
 -----------------

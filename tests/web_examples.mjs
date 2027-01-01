@@ -22,6 +22,7 @@ import {
   isB2Type,
   lineThroughPoints,
   makeLine,
+  nearestPrimitiveNormal,
   reduceLineOffsets,
   removeParallelTranslate,
   searchFreeAdditions2D,
@@ -29,10 +30,15 @@ import {
 } from '../docs/js/planar.js';
 import {
   FEATURED_PRESETS_BY_MODE,
+  MODE_PRESET_IDS,
   PRESETS,
   buildPresetThumbSVG,
   evalZieglerConic,
   getPresetById,
+  getPresetGuide,
+  getPresetGuideAction,
+  getPresetGuideMore,
+  hasPresetId,
   instantiatePresetLines,
 } from '../docs/js/presets.js';
 import {
@@ -40,6 +46,7 @@ import {
   autoSelectDegreeLoo,
   buildComplexFromPolys,
   buildFieldSpace2D,
+  clearFieldSpaceCache,
   createAreaParcel2D,
   defaultParcelSeed2D,
   segmentWallExit2D,
@@ -59,6 +66,7 @@ import {
 import {
   makePoint,
   parseAlgebraInput,
+  parseEquationWithMultiplicity,
   parseLinearEquation,
   projectPointOntoLineExact,
   resolveConstruction,
@@ -98,8 +106,8 @@ test('exact line normalization, rational parsing, and homogenization', () => {
   assert.equal(formatChiPolynomial([-6, 11, -6, 1]), 't^3 − 6t^2 + 11t − 6');
 });
 
-test('all 19 presets satisfy exact coning, chamber, and lattice invariants', () => {
-  assert.equal(PRESETS.length, 19);
+test('all 18 presets satisfy exact coning, chamber, and lattice invariants', () => {
+  assert.equal(PRESETS.length, 18);
 
   const expected = {
     braid_a3: { chambers: 12, bounded: 2, cls: 'free', degs: [1, 2, 3] },
@@ -115,8 +123,7 @@ test('all 19 presets satisfy exact coning, chamber, and lattice invariants', () 
     pog_not_spog: { chambers: 19, bounded: 7, cls: 'nonfree', degs: [1, 4, 4, 4] },
     pappus: { cls: 'nonfree', degs: [1, 4, 6, 6, 6] },
     desargues: { cls: 'nonfree', degs: [1, 5, 6, 7] },
-    ziegler_a: { cls: 'nonfree', degs: [1, 6, 6, 6, 6, 6, 6] },
-    ziegler_b: { cls: 'nonfree', degs: [1, 5, 6, 6, 6] },
+    ziegler_pair: { cls: 'nonfree', degs: [1, 5, 6, 6, 6] },
   };
 
   for (const preset of PRESETS) {
@@ -221,8 +228,8 @@ test('chamber lower bounds and offset descent / separation', () => {
   assert.equal(aNonB2.chamberCount, 26);
 });
 
-test('conforming piecewise domains, C^r jump staircase, vortex pins, and invisible kernel', () => {
-  // 1. L-Shape: deg 5, C^1, div-free => exact dimension 8, rank 7, 1D invisible kernel
+test('conforming piecewise domains, C^r jump staircase, vortex pins, and unpinned flow mode', () => {
+  // 1. L-Shape: deg 5, C^1, div-free => exact dimension 8, rank 7, 1D unpinned flow mode
   const lp = getPresetById('l_shape_domain');
   const lAna = analyzeArrangement2D(instantiatePresetLines(lp), { coned: true });
   const lComplex = buildComplexFromPolys(selectChambersByCentroids(lAna, lp.domainCentroids));
@@ -241,7 +248,7 @@ test('conforming piecewise domains, C^r jump staircase, vortex pins, and invisib
   assert.ok(fit0.maxLeak < 1e-10);
   assert.ok(fit0.meanDiv < 1e-10);
 
-  // Invisible kernel preserves EVERY velocity and vortex pin reading while changing the flow
+  // Unpinned flow mode preserves EVERY velocity and vortex pin reading while changing the flow
   for (const vp of lp.velPins) {
     const v0 = fit0.evalVelocity(vp.x, vp.y);
     const vk = fitK.evalVelocity(vp.x, vp.y);
@@ -641,7 +648,22 @@ test('2D area preservation and wall-departure exit detection on L-shape', () => 
 
 test('preset metadata, mode-curated featured lists, and DOM-free SVG thumbnails', () => {
   const ids = new Set(PRESETS.map((p) => p.id));
-  assert.equal(ids.size, 19);
+  assert.equal(ids.size, 18);
+  assert.equal(hasPresetId('ziegler_pair'), true);
+  assert.equal(hasPresetId('ziegler_a'), true);
+  assert.equal(hasPresetId('ziegler_b'), true);
+  assert.equal(hasPresetId('unknown_preset_xyz'), false);
+  assert.equal(getPresetById('ziegler_a').id, 'ziegler_pair');
+  assert.equal(getPresetById('ziegler_b').id, 'ziegler_pair');
+  assert.deepEqual(getPresetById('ziegler_a').points[2].x, '5/4');
+  assert.deepEqual(getPresetById('ziegler_b').points[2].x, '3/4');
+
+  for (const mode of ['arrangements', 'chambers', 'fields']) {
+    assert.ok(MODE_PRESET_IDS[mode].length >= 8, `${mode} MODE_PRESET_IDS`);
+    for (const id of MODE_PRESET_IDS[mode]) {
+      assert.ok(ids.has(id), `${mode} MODE_PRESET_IDS unknown id ${id}`);
+    }
+  }
 
   for (const p of PRESETS) {
     assert.ok(p.shortLabel && p.shortLabel.trim().length > 0, `${p.id} shortLabel`);
@@ -754,4 +776,279 @@ test('algebra invariants, parser guards, preset centroid accuracy, and parcel br
   assert.equal(st.state.userClearedDomain, true);
   st.loadPreset('pentagon_domain', { recordUndo: true, preserveMode: true });
   assert.equal(st.state.userClearedDomain, false);
+});
+
+test('BigInt exact geometry, zero-projection SVD, cache keys, interface averaging, and descent monotonicity', () => {
+  // Unimodular B_2 image with large safe-integer coordinates (N = 2^26 + 1)
+  const N = 2 ** 26 + 1;
+  const u = [N, N - 1];
+  const v = [N + 1, N];
+  const bigLines = [
+    makeLine(u[0], u[1], 0, { id: 1 }), makeLine(u[0], u[1], 1, { id: 2 }),
+    makeLine(v[0], v[1], 0, { id: 3 }), makeLine(v[0], v[1], 1, { id: 4 }),
+    makeLine(u[0] + v[0], u[1] + v[1], 0, { id: 5 }), makeLine(u[0] + v[0], u[1] + v[1], 1, { id: 6 }),
+    makeLine(v[0] - u[0], v[1] - u[1], 0, { id: 7 }), makeLine(v[0] - u[0], v[1] - u[1], -1, { id: 8 }),
+  ];
+  assert.equal(isB2Type([u, v, [u[0] + v[0], u[1] + v[1]], [v[0] - u[0], v[1] - u[1]]]), true);
+  const bigAna = analyzeArrangement2D(bigLines, { coned: true });
+  assert.equal(bigAna.chamberCount, 25);
+  assert.equal(bigAna.b2, true);
+  assert.ok(bigAna.certifiedLower <= bigAna.chamberCount);
+
+  // Large-integer Ziegler multirestriction preserves both planes without Number overflow
+  const zRes = computeZieglerRestriction([[100000000, 1, 0], [1, 100000000, 0], [0, 0, 1]], [1, 1, 1], 0);
+  assert.equal(zRes.totalWeight, 2);
+
+  // All-two 5-direction family reports certified lower bound 36 (not exact minimum)
+  const fiveTwo = [];
+  let fid = 1;
+  for (const [a, b] of [[1, 0], [0, 1], [1, 1], [1, -1], [2, 1]]) {
+    fiveTwo.push(makeLine(a, b, 0, { id: fid++ }), makeLine(a, b, 1, { id: fid++ }));
+  }
+  const ana52 = analyzeArrangement2D(fiveTwo, { coned: true });
+  assert.equal(ana52.certifiedLower, 36);
+  assert.equal(ana52.isExactMinimum, false);
+
+  // Crossing Möbius values are positive k - 1 and sum to chiAffine[0]
+  const braidLines = instantiatePresetLines(getPresetById('braid_a3'));
+  const braidAna = analyzeArrangement2D(braidLines, { coned: true });
+  assert.equal(braidAna.points.reduce((acc, p) => acc + p.mu, 0), braidAna.chiAffine[0]);
+  assert.equal(braidAna.points.find((p) => p.xf === 0 && p.yf === 0).mu, 2);
+
+  // Coincident added line x = 0 merges support and counts as a multiplicity step
+  const mergedLines = [...braidLines, makeLine(1, 0, 0, { id: 99 })];
+  const adrMerged = analyzeAdditionDeletion(mergedLines, 99, { coned: true });
+  assert.equal(adrMerged.isMultStep, true);
+  assert.equal(adrMerged.affDelta, 0);
+  assert.equal(adrMerged.stepLabel, 'm(H): 1 → 2');
+  assert.equal(coneNormals(mergedLines, true).planeMap.length, 6);
+
+  // Off-grid rational incumbent cannot worsen under reduceLineOffsets
+  const offGrid = [
+    makeLine(1, 0, '1/3', { id: 1 }),
+    makeLine(0, 1, 0, { id: 2 }), makeLine(0, 1, '1/7', { id: 3 }), makeLine(0, 1, '2/7', { id: 4 }),
+    makeLine(1, 1, 0, { id: 5 }), makeLine(1, 1, '10/21', { id: 6 }), makeLine(1, 1, '13/21', { id: 7 }),
+  ];
+  const beforeCount = analyzeArrangement2D(offGrid, { coned: false }).chamberCount;
+  const reduced = reduceLineOffsets(offGrid, true);
+  const afterCount = analyzeArrangement2D(reduced, { coned: false }).chamberCount;
+  assert.ok(afterCount <= beforeCount, `Expected non-increasing count: ${beforeCount} -> ${afterCount}`);
+
+  // Zero projected observation at a corner yields rank 0, zero field, RMSE 1
+  const sqCpx = buildComplexFromPolys([[[0, 0], [1, 0], [1, 1], [0, 1]]]);
+  const sqSp = buildFieldSpace2D(sqCpx, 4, { tangential: true, divFree: true, smoothness: 1 });
+  const cornerFit = solveFieldFit2D(sqCpx, sqSp, { velPins: [{ x: 0, y: 0, u: 1, v: 1 }] });
+  assert.equal(cornerFit.rank, 0);
+  assert.ok(Math.abs(cornerFit.rmse - 1) < 1e-12);
+  const cv = cornerFit.evalVelocity(0.37, 0.85);
+  assert.ok(Math.hypot(cv[0], cv[1]) < 1e-12);
+
+  // Lossless field-space cache key distinguishes tiny perturbations
+  clearFieldSpaceCache();
+  const c1 = buildComplexFromPolys([[[0, 0], [1, 0], [1, 1], [0, 1]]]);
+  const c2 = buildComplexFromPolys([[[0, 0], [1, 0], [1.00004, 1.00004], [0, 1]]]);
+  assert.equal(buildFieldSpace2D(c1, 2, { tangential: true, divFree: false }).dim, 2);
+  assert.equal(buildFieldSpace2D(c2, 2, { tangential: true, divFree: false }).dim, 0);
+
+  // Interface vorticity averaging matches residual at a C^0 seam pin
+  const twoSq = buildComplexFromPolys([
+    [[0, 0], [1, 0], [1, 1], [0, 1]],
+    [[1, 0], [2, 0], [2, 1], [1, 1]],
+  ]);
+  const twoSp = buildFieldSpace2D(twoSq, 4, { tangential: true, divFree: true, smoothness: 0 });
+  const seamFit = solveFieldFit2D(twoSq, twoSp, {
+    velPins: [{ x: 0.4, y: 0.75, u: 0.5, v: -0.2 }],
+    vortexPins: [{ x: 1, y: 0.5, omega: 4 }],
+  });
+  assert.ok(seamFit.rmse < 1e-9);
+  assert.ok(Math.abs(seamFit.evalVorticity(1, 0.5) - 4) < 1e-9);
+
+  // Shared equation/multiplicity validator & selection exclusivity & elongated parcel seed
+  assert.equal(parseEquationWithMultiplicity('y = x^2').ok, false);
+  assert.equal(parseEquationWithMultiplicity('x = 0 ^10').ok, false);
+  assert.equal(parseEquationWithMultiplicity('x = 0.0000000000000001').ok, false);
+  const st = createStore('braid_a3');
+  const rPt = parseAlgebraInput('A = (2, 3)', st.state);
+  assert.equal(rPt.ok, true);
+  st.commit(rPt.mutate);
+  assert.equal(st.state.selectedLineId, null);
+  assert.ok(st.state.selectedPointId !== null);
+  const rPar = parseAlgebraInput('Parallel(A, l1)', st.state);
+  assert.equal(rPar.ok, true);
+  st.commit(rPar.mutate);
+  assert.equal(st.state.selectedPointId, null);
+  assert.ok(st.state.selectedLineId !== null);
+
+  // Both exact Ziegler conic snap points on x + y = 1/2 lie on the conic
+  const l2Z = makeLine(1, 1, '1/2', { id: 2 });
+  const snapZ = snapPointOnLine(-0.5, 1.0, l2Z, null, { showZieglerConic: true, scalePx: 80 });
+  assert.equal(snapZ.snapKind, 'conic');
+  assert.ok(Math.abs(evalZieglerConic(snapZ.xf, snapZ.yf)) < 1e-12);
+  const badZ = snapPointOnLine(0.0, 0.5, l2Z, null, { showZieglerConic: true, scalePx: 80 });
+  assert.notEqual(badZ.snapKind, 'conic');
+
+  // Elongated cell parcel starts strictly inside with zero breached vertices
+  const thin = buildComplexFromPolys([[[0, 0], [10, 0], [10, 1], [0, 1]]]);
+  const thinSeed = defaultParcelSeed2D(thin);
+  const thinParcel = createAreaParcel2D(thinSeed.center[0], thinSeed.center[1], thinSeed.radius, 128, thin);
+  assert.equal(thinParcel.breachedCount, 0);
+
+  // Every preset carries verified mode guides, optional extra text, and valid edge-sharing domains
+  assert.equal(FEATURED_PRESETS_BY_MODE.fields[0], 'pentagon_domain');
+  for (const p of PRESETS) {
+    for (const mode of ['arrangements', 'chambers', 'fields']) {
+      const g = getPresetGuide(p, mode);
+      assert.ok(typeof g === 'string' && g.trim().length > 20, `${p.id} guide.${mode}`);
+      const gm = getPresetGuideMore(p, mode);
+      assert.equal(typeof gm, 'string');
+      const ga = getPresetGuideAction(p, mode);
+      if (ga) assert.ok(ga.id && ga.label, `${p.id} guideAction.${mode}`);
+    }
+    if (p.domainCentroids?.length >= 2) {
+      const ana = analyzeArrangement2D(instantiatePresetLines(p), { coned: p.coned, infMultiplicity: p.infMultiplicity ?? 1 });
+      const cpx = buildComplexFromPolys(selectChambersByCentroids(ana, p.domainCentroids));
+      assert.ok(cpx.interiorEdgeCount >= 1, `${p.id} domain cells should share at least one interior edge`);
+    }
+  }
+  // Exact mathematical facts checked against computed arrangement invariants
+  const b3Ana = analyzeArrangement2D(instantiatePresetLines(getPresetById('b3_slice')), { coned: true });
+  assert.equal(b3Ana.maxChambers, 31);
+  assert.equal(b3Ana.chamberCount, 24);
+  assert.match(getPresetById('b3_slice').tip, /m = \(3,3,1,1\)/);
+  assert.match(getPresetById('b3_slice').tip, /max = 31/);
+  const ishAna = analyzeArrangement2D(instantiatePresetLines(getPresetById('ish_3')), { coned: true });
+  assert.equal(ishAna.maxChambers, 18);
+  assert.equal(ishAna.chamberCount, 16);
+  assert.match(getPresetById('ish_3').tip, /m = \(2,3,1\)/);
+  assert.match(getPresetById('ish_3').tip, /max = 18/);
+  assert.match(getPresetById('ish_3').tip, /H∞/);
+  const annAna = analyzeArrangement2D(instantiatePresetLines(getPresetById('annulus_domain')), { coned: true });
+  assert.equal(annAna.chamberCount, 25);
+  assert.equal(annAna.boundedCount, 9);
+  assert.match(getPresetById('annulus_domain').tip, /25 regions/);
+  assert.match(getPresetById('annulus_domain').tip, /9 bounded rectangles/);
+  const pentAnaFact = analyzeArrangement2D(instantiatePresetLines(getPresetById('pentagon_domain')), { coned: true });
+  assert.equal(pentAnaFact.chamberCount, 14);
+  assert.equal(pentAnaFact.boundedCount, 4);
+  assert.match(getPresetGuideMore(getPresetById('pentagon_domain'), 'chambers'), /14 chambers, 4 of them bounded/);
+  for (const poly of POLYHEDRA_3D) {
+    assert.ok(typeof poly.guide === 'string' && poly.guide.trim().length > 20, `${poly.id} guide`);
+  }
+  const pentP = getPresetById('pentagon_domain');
+  const pentAna = analyzeArrangement2D(instantiatePresetLines(pentP), { coned: pentP.coned });
+  const pentCpx = buildComplexFromPolys(selectChambersByCentroids(pentAna, pentP.domainCentroids));
+  const fs = pentP.fieldSettings;
+  const pentProp = solveFieldFit2D(
+    pentCpx,
+    buildFieldSpace2D(pentCpx, fs.degree, { tangential: fs.tangential, divFree: fs.divFree, smoothness: fs.smoothness }),
+    { velPins: pentP.velPins, vortexPins: pentP.vortexPins },
+  );
+  const pentUnc = solveFieldFit2D(
+    pentCpx,
+    buildFieldSpace2D(pentCpx, fs.degree, { tangential: false, divFree: false, smoothness: fs.smoothness }),
+    { velPins: pentP.velPins, vortexPins: pentP.vortexPins },
+  );
+  assert.equal(pentProp.dim, 6);
+  assert.equal(pentUnc.dim, 56);
+  assert.ok(pentProp.rmse < 1e-12 && pentUnc.rmse < 1e-12);
+  assert.ok(pentProp.maxLeak < 1e-12 && pentProp.meanDiv < 1e-12);
+  assert.ok(pentUnc.maxLeak > 0.3);
+  const v0 = pentProp.evalVelocity(pentCpx.cells[0].centroid[0], pentCpx.cells[0].centroid[1]);
+  const dtP = (0.009 * 2.0) / Math.max(0.35, Math.hypot(v0[0], v0[1]));
+  const pSeed = defaultParcelSeed2D(pentCpx, pentP.vortexPins, pentP.velPins);
+  const parcelProp = createAreaParcel2D(pSeed.center[0], pSeed.center[1], pSeed.radius, 128, pentCpx);
+  const parcelUnc = createAreaParcel2D(pSeed.center[0], pSeed.center[1], pSeed.radius, 128, pentCpx);
+  for (let i = 0; i < 120; i++) {
+    advectAreaParcel2D(parcelProp, pentProp, pentCpx, dtP);
+    advectAreaParcel2D(parcelUnc, pentUnc, pentCpx, dtP);
+  }
+  assert.ok(Math.abs(parcelProp.areaRatio - 1) < 0.005, `pentagon prop A/A0=${parcelProp.areaRatio}`);
+  assert.equal(parcelProp.breached, false);
+  assert.ok(Math.abs(parcelUnc.areaRatio - 1) > 0.2, `pentagon unc A/A0=${parcelUnc.areaRatio}`);
+});
+
+test('unpinned flow modes: smooth multi-mode superposition, CCW sign, and isolate null mode', () => {
+  const pentP = getPresetById('pentagon_domain');
+  const pentAna = analyzeArrangement2D(instantiatePresetLines(pentP), { coned: pentP.coned });
+  const pentCpx = buildComplexFromPolys(selectChambersByCentroids(pentAna, pentP.domainCentroids));
+  const sp = buildFieldSpace2D(pentCpx, 6, { tangential: true, divFree: true, smoothness: 1 });
+  assert.equal(sp.dim, 6);
+
+  // Single velocity pin leaves 6 - 2 = 4 free DOFs -> top 3 smoothest modes exposed
+  const singlePin = [pentP.velPins[0]];
+  const base = solveFieldFit2D(pentCpx, sp, { velPins: singlePin, freeWeights: [0, 0, 0] });
+  assert.equal(base.nullity, 4);
+  assert.equal(base.freeModeCount, 3);
+  assert.equal(base.isolatedNull, false);
+
+  const superp = solveFieldFit2D(pentCpx, sp, { velPins: singlePin, freeWeights: [0.8, -0.5, 0.3] });
+  const vb = base.evalVelocity(singlePin[0].x, singlePin[0].y);
+  const vs = superp.evalVelocity(singlePin[0].x, singlePin[0].y);
+  assert.ok(Math.hypot(vb[0] - vs[0], vb[1] - vs[1]) < 1e-10);
+  assert.ok(superp.maxLeak < 1e-10 && superp.meanDiv < 1e-10);
+  assert.ok(Math.hypot(
+    base.evalVelocity(1.2, 1.1)[0] - superp.evalVelocity(1.2, 1.1)[0],
+    base.evalVelocity(1.2, 1.1)[1] - superp.evalVelocity(1.2, 1.1)[1],
+  ) > 0.05);
+
+  // Isolated null mode vanishes at EVERY pin, preserves wall tangency & div-free,
+  // and has positive CCW net swirl orientation
+  const iso = solveFieldFit2D(pentCpx, sp, { velPins: singlePin, freeWeights: [0, 0, 0], isolateNullMode: true });
+  assert.equal(iso.isolatedNull, true);
+  const vIsoPin = iso.evalVelocity(singlePin[0].x, singlePin[0].y);
+  assert.ok(Math.hypot(vIsoPin[0], vIsoPin[1]) < 1e-10, `isolated null mode at pin = ${vIsoPin}`);
+  assert.ok(iso.maxLeak < 1e-10 && iso.meanDiv < 1e-10);
+  let swirlSum = 0;
+  let maxIsoSpd = 0;
+  for (let i = 0; i < 6; i++) {
+    for (let j = 0; j < 6; j++) {
+      const px = 0.25 + i * 0.28;
+      const py = 0.25 + j * 0.28;
+      const vel = iso.evalVelocity(px, py);
+      const om = iso.evalVorticity(px, py);
+      if (vel && om !== null) {
+        swirlSum += om;
+        maxIsoSpd = Math.max(maxIsoSpd, Math.hypot(vel[0], vel[1]));
+      }
+    }
+  }
+  assert.ok(maxIsoSpd > 0.2, `isolated null mode should be non-zero inside domain, max=${maxIsoSpd}`);
+  assert.ok(swirlSum >= -1e-6, `mode 1 should be sign-stabilized to non-negative net swirl, got ${swirlSum}`);
+});
+
+test('nearestPrimitiveNormal, undo/redo UI-state isolation, and selectedChamberSigs persistence', () => {
+  assert.deepEqual(nearestPrimitiveNormal(1, 0, 5), [0, 1]);
+  assert.deepEqual(nearestPrimitiveNormal(1, 1, 5), [1, -1]);
+  assert.deepEqual(nearestPrimitiveNormal(2, -3, 5), [3, 2]);
+  assert.deepEqual(nearestPrimitiveNormal(3, 6, 5), [2, -1]);
+  assert.deepEqual(nearestPrimitiveNormal(0, 0, 5), [1, 0]);
+  // Verify normals stay within maxCoord and primitive
+  for (let dx = -7; dx <= 7; dx += 1.7) {
+    for (let dy = -7; dy <= 7; dy += 2.3) {
+      const [a, b] = nearestPrimitiveNormal(dx, dy, 5);
+      assert.ok(Math.abs(a) <= 5 && Math.abs(b) <= 5);
+      assert.ok(a !== 0 || b !== 0);
+    }
+  }
+
+  // Undo/Redo restores mathematical settings while preserving UI playback/inspector/comparison flags
+  const st = createStore('pentagon_domain');
+  st.state.fieldSettings.playing = false;
+  st.state.fieldSettings.compareUnconstrained = false;
+  st.state.fieldSettings.showPinInspector = true;
+  st.commit((s) => {
+    s.fieldSettings.degree = 4;
+    s.selectedChamberSigs = [[[1, 1], [2, -1], [3, 1]]];
+  });
+  st.state.fieldSettings.playing = true;
+  st.state.fieldSettings.compareUnconstrained = true;
+  st.state.fieldSettings.showPinInspector = false;
+  assert.equal(st.undo(), true);
+  assert.equal(st.state.fieldSettings.degree, 6);
+  assert.equal(st.state.fieldSettings.playing, true);
+  assert.equal(st.state.fieldSettings.compareUnconstrained, true);
+  assert.equal(st.state.fieldSettings.showPinInspector, false);
+  assert.equal(st.redo(), true);
+  assert.equal(st.state.fieldSettings.degree, 4);
+  assert.deepEqual(st.state.selectedChamberSigs, [[[1, 1], [2, -1], [3, 1]]]);
 });

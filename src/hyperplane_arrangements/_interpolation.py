@@ -71,7 +71,7 @@ def _site_patch(geometry, point):
 
 def common_tangent_space(geometry, point):
     # Wall equations can be evaluated at exact points in a field extension.
-    point = vector([c if _is_exact_scalar(c) else _to_field(c, geometry.K) for c in point])
+    point = vector([c if _is_exact_scalar(c) else _exact_scalar_in_field(c, geometry.K) for c in point])
     if len(point) != geometry.d:
         raise ValueError(f'expected {geometry.d} coordinates per point')
     _, walls = _incident_walls(geometry, point)

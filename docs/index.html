@@ -6,23 +6,23 @@
   <title>Arrangement Lab · Line Arrangements, Chambers &amp; Tangential Fields</title>
   <meta name="description" content="Interactive planar line arrangement editor with GeoGebra-style dynamic constructions, Algebra Input, Addition–Deletion–Restriction, coning (3D cone and RP² disk), chamber bounds, and convex/piecewise boundary-tangent vector-field fitting.">
   <link rel="icon" href="assets/mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="styles.css?v=9">
+  <link rel="stylesheet" href="styles.css?v=14">
   <script type="importmap">
   {
     "imports": {
-      "./js/app.js": "./js/app.js?v=9",
-      "./js/canvas_stage.js": "./js/canvas_stage.js?v=9",
-      "./js/coning_view.js": "./js/coning_view.js?v=9",
-      "./js/construction.js": "./js/construction.js?v=9",
-      "./js/field_3d.js": "./js/field_3d.js?v=9",
-      "./js/field_3d_view.js": "./js/field_3d_view.js?v=9",
-      "./js/field_fit.js": "./js/field_fit.js?v=9",
-      "./js/linalg.js": "./js/linalg.js?v=9",
-      "./js/planar.js": "./js/planar.js?v=9",
-      "./js/presets.js": "./js/presets.js?v=9",
-      "./js/rational.js": "./js/rational.js?v=9",
-      "./js/store.js": "./js/store.js?v=9",
-      "./js/ui.js": "./js/ui.js?v=9"
+      "./js/app.js": "./js/app.js?v=14",
+      "./js/canvas_stage.js": "./js/canvas_stage.js?v=14",
+      "./js/coning_view.js": "./js/coning_view.js?v=14",
+      "./js/construction.js": "./js/construction.js?v=14",
+      "./js/field_3d.js": "./js/field_3d.js?v=14",
+      "./js/field_3d_view.js": "./js/field_3d_view.js?v=14",
+      "./js/field_fit.js": "./js/field_fit.js?v=14",
+      "./js/linalg.js": "./js/linalg.js?v=14",
+      "./js/planar.js": "./js/planar.js?v=14",
+      "./js/presets.js": "./js/presets.js?v=14",
+      "./js/rational.js": "./js/rational.js?v=14",
+      "./js/store.js": "./js/store.js?v=14",
+      "./js/ui.js": "./js/ui.js?v=14"
     }
   }
   </script>
@@ -30,11 +30,11 @@
 <body>
   <header class="topbar">
     <div class="topbar-inner">
-      <a class="brand" href="#arrangements"><img src="assets/mark.svg" width="32" height="32" alt="">Arrangement Lab</a>
+      <a class="brand" href="#fields?preset=pentagon_domain"><img src="assets/mark.svg" width="32" height="32" alt="">Arrangement Lab</a>
       <nav class="tab-bar" aria-label="Workspace mode">
-        <a href="#arrangements" data-mode="arrangements">Arrangements</a>
-        <a href="#chambers" data-mode="chambers">Chambers</a>
-        <a href="#fields" data-mode="fields">Fields</a>
+        <a href="#arrangements" data-mode="arrangements" data-tip="What polynomial vector fields are tangent to these lines?">Arrangements</a>
+        <a href="#chambers" data-mode="chambers" data-tip="How many real regions do these lines cut?">Chambers</a>
+        <a href="#fields" data-mode="fields" data-tip="What incompressible flow fits inside these walls?">Fields</a>
       </nav>
       <div class="topbar-actions">
         <div class="history-btns" role="group" aria-label="Edit history">
@@ -54,27 +54,38 @@
         <div class="preset-current">
           <div class="preset-nav-group" role="group" aria-label="Step presets">
             <button id="btn-prev-preset" class="icon-btn small" type="button" data-tip="Previous preset ([)" aria-label="Previous preset">‹</button>
-            <span id="preset-index-pill" class="preset-count-pill">1 / 19</span>
+            <span id="preset-index-pill" class="preset-count-pill">1 / 8</span>
             <button id="btn-next-preset" class="icon-btn small" type="button" data-tip="Next preset (])" aria-label="Next preset">›</button>
           </div>
-          <span id="preset-cat-tag" class="preset-cat-tag"></span>
           <strong id="preset-active-label" class="preset-active-label"></strong>
           <span id="preset-active-badge" class="badge-pill accent"></span>
-          <span id="preset-active-tip" class="preset-active-tip"></span>
         </div>
         <div class="preset-bar-actions">
-          <button id="btn-browse-presets" class="btn browse-presets-btn" type="button" aria-expanded="false" aria-controls="preset-catalog">
-            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="1.5" y="1.5" width="5" height="5" rx="1.2" fill="currentColor"/><rect x="9.5" y="1.5" width="5" height="5" rx="1.2" fill="currentColor"/><rect x="1.5" y="9.5" width="5" height="5" rx="1.2" fill="currentColor"/><rect x="9.5" y="9.5" width="5" height="5" rx="1.2" fill="currentColor"/></svg>
-            <span id="browse-presets-label">All 19 Presets</span>
-            <span class="browse-caret" aria-hidden="true">▾</span>
-          </button>
+          <div class="preset-dropdown-pair" role="group" aria-label="Preset catalogs">
+            <button id="btn-browse-2d" class="btn browse-presets-btn is-current" type="button" aria-expanded="false" aria-controls="preset-catalog">
+              <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="1.5" y="1.5" width="5" height="5" rx="1.2" fill="currentColor"/><rect x="9.5" y="1.5" width="5" height="5" rx="1.2" fill="currentColor"/><rect x="1.5" y="9.5" width="5" height="5" rx="1.2" fill="currentColor"/><rect x="9.5" y="9.5" width="5" height="5" rx="1.2" fill="currentColor"/></svg>
+              <span id="browse-2d-label">2D Planar (18)</span>
+              <span class="browse-caret" aria-hidden="true">▾</span>
+            </button>
+            <button id="btn-browse-3d" class="btn browse-presets-btn" type="button" aria-expanded="false" aria-controls="preset-catalog">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.6 13.8 4.9v6.2L8 14.4 2.2 11.1V4.9z"/><path d="M2.2 4.9 8 8.2l5.8-3.3M8 8.2v6.2"/></svg>
+              <span id="browse-3d-label">3D Polyhedra (4)</span>
+              <span class="browse-caret" aria-hidden="true">▾</span>
+            </button>
+          </div>
           <button id="btn-reset-preset" class="btn ghost small" type="button" data-tip="Reload the active preset's original lines, points, domain cells, and pins.">Reset</button>
         </div>
       </div>
-      <div class="preset-bar-chips">
-        <span id="preset-featured-label" class="preset-featured-label">Featured:</span>
-        <div class="preset-featured" id="quick-presets" role="group" aria-label="Featured presets"></div>
+      <div class="preset-guide-box" id="preset-guide-box">
+        <span id="mode-question-tag" class="preset-guide-tag">What to observe</span>
+        <p id="preset-active-tip" class="preset-active-tip"></p>
+        <div class="guide-controls">
+          <button id="preset-more-toggle" class="inline-action-btn" type="button" hidden aria-expanded="false">More</button>
+          <button id="preset-guide-action" class="btn secondary small guide-action-btn" type="button" hidden></button>
+        </div>
       </div>
+      <p id="preset-more-text" class="preset-more-text" hidden></p>
+      <div id="preset-notice" class="preset-notice" hidden role="status" aria-live="polite"></div>
       <div id="preset-catalog" class="preset-catalog" hidden></div>
     </section>
 
@@ -89,11 +100,11 @@
                 Algebra
                 <button class="tip-badge" type="button" data-tip="Click the colored marble to toggle visibility. Click the ×m pill to step multiplicity (+1, Shift+click −1), or press keys 1–6 on a selected line. Double-click an equation or free point to edit.">?</button>
               </h2>
-              <span id="arr-line-count" class="badge-pill"></span>
-            </div>
-            <div class="alg-mult-bar">
-              <button id="btn-all-m2" class="btn ghost small" type="button" data-tip="Set multiplicity m = 2 on all active lines and H∞ (when coned).">All ×2</button>
-              <button id="btn-reset-m1" class="btn ghost small" type="button" hidden data-tip="Reset every line and H∞ back to multiplicity m = 1.">Reset m=1</button>
+              <div class="head-actions">
+                <span id="arr-line-count" class="badge-pill"></span>
+                <button id="btn-all-m2" class="btn ghost small" type="button" data-tip="Set multiplicity m = 2 on all active lines and H∞ (when coned).">All ×2</button>
+                <button id="btn-reset-m1" class="btn ghost small" type="button" hidden data-tip="Reset every line and H∞ back to multiplicity m = 1.">Reset m=1</button>
+              </div>
             </div>
             <div id="arr-algebra-list" class="item-list algebra-list"></div>
             <form id="algebra-input-form" class="algebra-input-form" autocomplete="off">
@@ -111,9 +122,7 @@
                 <button class="tip-badge" type="button" data-tip="For a selected line H: let A' = A \ {H} and A'' = Aᴴ (the restriction of A onto H). Always χ(A, t) = χ(A', t) − χ(A'', t) and ΔC_aff = 1 + |A''_fin|. By Terao's theorem in rank 3, if A' is free and |A''|−1 ∈ exp(A'), then A is free. By Abe's Division Theorem, χ(A'', t) | χ(A, t) certifies A is free.">?</button>
               </h2>
               <div class="adr-head-btns">
-                <button id="btn-dec-m" class="btn ghost small" type="button" data-tip="Decrease multiplicity m(H) by 1.">−m</button>
-                <button id="btn-inc-m" class="btn ghost small" type="button" data-tip="Increase multiplicity m(H) by 1.">+m</button>
-                <button id="btn-toggle-selected-line" class="btn ghost small" type="button" data-tip="Temporarily deactivate or reactivate the selected line H to compare A and A'.">Delete H</button>
+                <button id="btn-toggle-selected-line" class="btn ghost small" type="button" data-tip="Temporarily hide or show the selected line H to compare A and A'.">Hide H</button>
               </div>
             </div>
             <div id="adr-panel" class="adr-panel"></div>
@@ -129,21 +138,17 @@
           <div class="card">
             <div class="card-head tight">
               <h2>
-                Chamber actions
+                Parallel families
                 <button class="tip-badge" type="button" data-tip="Drag parallel lines to merge intersections into triple/quadruple crossings. Each multiplicity-k crossing reduces the chamber count by C(k−1, 2). For 4 double directions (2,2,2,2), the certified minimum is 25 iff they are B₂-type, else 26.">?</button>
               </h2>
-              <span id="ch-b2-badge" class="status-badge"></span>
+              <div class="head-actions">
+                <span id="ch-m-vec" class="badge-pill"></span>
+                <span id="ch-b2-badge" class="status-badge"></span>
+              </div>
             </div>
-            <div class="btn-row" style="margin-top:0">
+            <div class="btn-row" style="margin:0 0 8px">
               <button id="ch-reduce-btn" class="btn primary" type="button" data-tip="Runs greedy coordinate descent on parallel-family offsets to merge crossings and lower C.">Find fewer</button>
               <button id="ch-separate-btn" class="btn secondary" type="button" data-tip="Translates lines within each parallel family to eliminate all triple+ crossings (reaches C_max).">Separate</button>
-            </div>
-          </div>
-
-          <div class="card">
-            <div class="card-head tight">
-              <h2>Parallel families &amp; offsets</h2>
-              <span id="ch-m-vec" class="badge-pill"></span>
             </div>
             <div id="ch-offset-list" class="item-list tall"></div>
           </div>
@@ -151,36 +156,22 @@
 
         <!-- SIDEBAR: FIELDS -->
         <div id="side-fields" class="mode-side">
-          <div class="card" style="padding:9px 11px">
-            <div class="seg-group" id="fld-dim-switch" role="group" aria-label="Field dimension">
-              <button type="button" data-fdim="2d" aria-pressed="true">2D Planar Σ</button>
-              <button type="button" data-fdim="3d" aria-pressed="false">3D Polyhedra</button>
-            </div>
-          </div>
-
           <!-- 2D PLANAR FIELDS SIDEBAR -->
           <div id="side-fields-2d" class="mode-sub active">
             <div class="card">
               <div class="card-head tight">
                 <h2>
-                  Domain complex Σ
-                  <button class="tip-badge" type="button" data-tip="Bounded chambers of the current line arrangement form a conforming face-to-face polyhedral complex with no T-junctions. Click bounded chambers on the canvas (Domain Cells tool, or Alt+Click) to toggle them into Σ. Leaving an interior chamber unselected creates a hole.">?</button>
-                </h2>
-                <span id="fld-cell-summary" class="badge-pill"></span>
-              </div>
-              <div class="btn-row" style="margin-top:4px">
-                <button id="fld-select-all" class="btn ghost small" type="button">All bounded</button>
-                <button id="fld-clear-cells" class="btn ghost small" type="button">Clear Σ</button>
-              </div>
-            </div>
-
-            <div class="card">
-              <div class="card-head tight">
-                <h2>
-                  Function space
-                  <button class="tip-badge" type="button" data-tip="Fits piecewise degree-k polynomials in an L²-orthonormalized shifted-Legendre basis per cell. Wall tangency enforces ξ·n = 0 on ∂Σ; Div-Free enforces ∂u/∂x + ∂v/∂y = 0; Cʳ gluing enforces matching derivatives through order r across all shared interior seams and vertices.">?</button>
+                  Model &amp; domain Σ
+                  <button class="tip-badge" type="button" data-tip="Bounded chambers form a conforming complex Σ (click chambers with Cells tool to toggle; leaving an interior cell unselected creates a hole). Fits piecewise degree-k polynomials in a bounding-box shifted-Legendre basis per cell. Wall tangency enforces ξ·n = 0 on ∂Σ; Div-Free enforces ∇·ξ = 0; Cʳ gluing matches derivatives through order r across shared seams and vertices.">?</button>
                 </h2>
                 <span id="fld-dim-badge" class="badge-pill accent"></span>
+              </div>
+              <div class="domain-inline-bar">
+                <span id="fld-cell-summary" class="badge-pill"></span>
+                <div class="head-actions">
+                  <button id="fld-select-all" class="btn ghost small" type="button" data-tip="Include all bounded chambers of the arrangement in Σ.">All cells</button>
+                  <button id="fld-clear-cells" class="btn ghost small" type="button" data-tip="Clear all selected chambers from Σ.">Clear Σ</button>
+                </div>
               </div>
               <label class="checkbox-row compact">
                 <input id="fld-tangential" type="checkbox" checked>
@@ -190,14 +181,14 @@
                 <input id="fld-divfree" type="checkbox" checked>
                 <span>Divergence-free <span class="mono-subtle">∇·ξ = 0</span></span>
               </label>
-              <label class="checkbox-row compact">
+              <label class="checkbox-row compact" id="fld-compare-wrap">
                 <input id="fld-compare-unc" type="checkbox" checked>
                 <span>Compare unconstrained baseline</span>
               </label>
 
               <div class="form-row" style="margin-top:9px">
                 <label>
-                  Interface continuity Cʳ
+                  <span>Interface continuity Cʳ <span id="fld-smooth-hint" class="mono-subtle"></span></span>
                   <button class="tip-badge" type="button" data-tip="C⁻¹ leaves cells independent (no gluing). C⁰ matches values, C¹ matches value + gradient, and C² matches through second derivatives across every shared interior edge and vertex.">?</button>
                 </label>
                 <div class="seg-group" id="fld-smooth-group" role="group" aria-label="Interface smoothness">
@@ -208,77 +199,93 @@
                 </div>
               </div>
 
-              <div class="slider-row" style="margin-top:8px">
-                <label>
-                  <span>Degree k</span>
-                  <strong id="fld-deg-val">4</strong>
+              <div class="slider-row" style="margin-top:8px;margin-bottom:2px">
+                <label class="slider-label-actions">
+                  <span>Degree k: <strong id="fld-deg-val">6</strong></span>
+                  <span id="fld-pin-count-inline" class="mono-subtle"></span>
                 </label>
-                <input id="fld-degree" type="range" min="1" max="7" value="4" step="1">
+                <input id="fld-degree" type="range" min="1" max="7" value="6" step="1">
               </div>
-              <div class="btn-row">
-                <button id="fld-loocv-btn" class="btn secondary small" type="button" data-tip="Runs variable-block Leave-One-Pin-Out CV across degrees k = 1..7 when the system is overdetermined (rank < #eqs).">Auto k (LOO-CV)</button>
-              </div>
-              <div id="fld-loocv-note" class="mini-note"></div>
-            </div>
 
-            <div class="card">
-              <div class="card-head tight">
-                <h2>
-                  PIV &amp; area preservation
-                  <button class="tip-badge" type="button" data-tip="Displays speed-colored PIV interrogation vectors, comet-streak tracers (crimson where baseline trajectories breach solid walls), and a deforming Lagrangian fluid parcel measuring exact shoelace area A(t)/A₀. Right-click inside Σ to drop the parcel anywhere.">?</button>
-                </h2>
-              </div>
-              <label class="checkbox-row compact">
-                <input id="fld-show-piv" type="checkbox" checked>
-                <span>PIV quiver grid</span>
-              </label>
-              <label class="checkbox-row compact">
-                <input id="fld-show-particles" type="checkbox" checked>
-                <span>Laser comet tracers</span>
-              </label>
-              <label class="checkbox-row compact">
-                <input id="fld-show-parcel" type="checkbox" checked>
-                <span>Fluid parcel <span class="mono-subtle">A(t)/A₀</span></span>
-              </label>
-              <div class="btn-row">
-                <button id="fld-particles-btn" class="btn primary small" type="button" aria-pressed="true">Pause</button>
-                <button id="fld-replay-btn" class="btn ghost small" type="button">Replay parcel</button>
-              </div>
-            </div>
+              <details class="adv-disclosure" id="fld-advanced-fold">
+                <summary>
+                  <span>Advanced fitting &amp; free modes</span>
+                  <span id="fld-adv-badge" class="badge-pill"></span>
+                </summary>
+                <div class="adv-body">
+                  <div class="domain-inline-bar" style="margin-top:6px">
+                    <span id="fld-pin-summary" class="badge-pill"></span>
+                    <div class="head-actions">
+                      <button id="fld-sample-btn" class="btn ghost small" type="button" data-tip="Sample 18 noisy vortex velocity pins inside Σ (for testing LOO-CV degree selection).">Sample 18</button>
+                      <button id="fld-clear-pins" class="btn ghost small" type="button" data-tip="Remove all velocity and vortex pins.">Clear pins</button>
+                    </div>
+                  </div>
+                  <div class="btn-row" style="margin-top:4px">
+                    <button id="fld-loocv-btn" class="btn secondary small" type="button" data-tip="Runs variable-block Leave-One-Pin-Out CV across degrees k = 1..7 when overdetermined (rank < #eqs).">Auto k (LOO-CV)</button>
+                  </div>
+                  <div id="fld-loocv-note" class="mini-note"></div>
 
-            <div id="fld-kernel-card" class="card kernel-card" hidden>
-              <div class="card-head tight">
-                <h2>
-                  Invisible kernel κ
-                  <button class="tip-badge" type="button" data-tip="When rank < dim, adding any multiple κ of a basis vector in ker(A) leaves EVERY placed velocity and vortex pin reading completely unchanged while preserving wall tangency, div-free, and Cʳ continuity.">?</button>
-                </h2>
-                <span id="fld-nullity-badge" class="badge-pill warn"></span>
-              </div>
-              <div class="form-row" id="fld-kmode-row" hidden>
-                <select id="fld-kernel-mode" aria-label="Kernel mode"></select>
-              </div>
-              <div class="slider-row" style="margin-bottom:4px">
-                <label><span>Amplitude κ</span><strong id="fld-kappa-val">0.00</strong></label>
-                <input id="fld-kappa" type="range" min="-3" max="3" value="0" step="0.05">
-              </div>
-              <button id="fld-kappa-reset" class="btn ghost small" type="button">Reset κ = 0</button>
-            </div>
-
-            <div class="card">
-              <div class="card-head tight">
-                <h2>
-                  Velocity &amp; vortex pins
-                  <button class="tip-badge" type="button" data-tip="Drag velocity anchors or arrowheads to prescribe (u,v). Drag vortex centers or their rim dots to prescribe vorticity ω = ∂v/∂x − ∂u/∂y. Select a pin and press Delete to remove it.">?</button>
-                </h2>
-                <button id="fld-clear-pins" class="btn ghost small" type="button">Clear</button>
-              </div>
-              <div id="fld-pin-list" class="item-list"></div>
-              <details class="tool-disclosure">
-                <summary>Sample noisy vortex field (for LOO-CV)</summary>
-                <div class="btn-row">
-                  <button id="fld-sample-btn" class="btn ghost small" type="button">Sample 18 noisy pins</button>
+                  <div id="fld-kernel-card" class="free-modes-box" hidden>
+                    <div class="card-head tight" style="margin-bottom:4px">
+                      <strong class="free-modes-title">
+                        Unpinned flow modes
+                        <button class="tip-badge" type="button" data-tip="When placed pins impose fewer independent equations than the space dimension (rank < dim), dim − rank degrees of freedom remain. These smoothest nullspace modes (+ = positive net swirl) alter interior flow while keeping EVERY pin value, wall tangency, div-free, and Cʳ gluing exact.">?</button>
+                      </strong>
+                      <div class="head-actions">
+                        <span id="fld-nullity-badge" class="badge-pill accent"></span>
+                        <button id="fld-kappa-reset" class="inline-action-btn" type="button" data-tip="Reset all unpinned mode weights to 0 (minimum-norm fit).">Reset</button>
+                      </div>
+                    </div>
+                    <div id="fld-dof-note" class="dof-caption"></div>
+                    <div class="slider-row compact-slider" id="fld-free-row-0">
+                      <label><span id="fld-free-lbl-0">Mode 1 (smoothest)</span><strong id="fld-free-val-0">0.00</strong></label>
+                      <input id="fld-free-w0" type="range" min="-2" max="2" value="0" step="0.05">
+                    </div>
+                    <div class="slider-row compact-slider" id="fld-free-row-1" hidden>
+                      <label><span id="fld-free-lbl-1">Mode 2 (smoothest)</span><strong id="fld-free-val-1">0.00</strong></label>
+                      <input id="fld-free-w1" type="range" min="-2" max="2" value="0" step="0.05">
+                    </div>
+                    <div class="slider-row compact-slider" id="fld-free-row-2" hidden>
+                      <label><span id="fld-free-lbl-2">Mode 3 (smoothest)</span><strong id="fld-free-val-2">0.00</strong></label>
+                      <input id="fld-free-w2" type="range" min="-2" max="2" value="0" step="0.05">
+                    </div>
+                    <label class="checkbox-row compact">
+                      <input id="fld-isolate-null" type="checkbox">
+                      <span>Isolate null mode <span class="mono-subtle">(zero at pins)</span></span>
+                    </label>
+                  </div>
                 </div>
               </details>
+            </div>
+
+            <div id="fld-pin-inspector" class="card pin-inspector-card" hidden>
+              <div class="card-head tight">
+                <h2 id="pin-insp-title">Velocity pin</h2>
+                <div class="head-actions">
+                  <button id="pin-insp-del" class="btn ghost small" type="button" data-tip="Delete selected pin (Delete / Backspace)">Delete</button>
+                  <button id="pin-insp-close" class="btn ghost small" type="button" aria-label="Hide pin editor" data-tip="Hide pin editor panel (re-open via Pin editor in toolbar)">✕</button>
+                </div>
+              </div>
+              <div class="insp-grid">
+                <label class="insp-field"><span>x</span><input id="pin-insp-x" type="number" step="0.05"></label>
+                <label class="insp-field"><span>y</span><input id="pin-insp-y" type="number" step="0.05"></label>
+              </div>
+              <div id="pin-insp-vel-fields">
+                <div class="insp-grid" style="margin-top:6px">
+                  <label class="insp-field"><span>u</span><input id="pin-insp-u" type="number" step="0.05"></label>
+                  <label class="insp-field"><span>v</span><input id="pin-insp-v" type="number" step="0.05"></label>
+                </div>
+                <div class="insp-meta">
+                  <span id="pin-insp-polar" class="mono-subtle"></span>
+                  <button id="pin-insp-flip" class="inline-action-btn" type="button" data-tip="Reverse velocity vector (u, v) → (−u, −v)">Flip −v</button>
+                </div>
+              </div>
+              <div id="pin-insp-vort-fields" hidden>
+                <div class="insp-grid single" style="margin-top:6px">
+                  <label class="insp-field"><span>ω (curl)</span><input id="pin-insp-omega" type="number" step="0.25"></label>
+                </div>
+                <input id="pin-insp-omega-range" type="range" min="-15" max="15" step="0.25" value="0" class="insp-range" aria-label="Vorticity slider">
+              </div>
             </div>
           </div>
 
@@ -287,10 +294,10 @@
             <div class="card">
               <div class="card-head tight">
                 <h2>Reconstruction &amp; baseline</h2>
-                <button class="tip-badge" type="button" data-tip="Read-only 3D benchmark comparing Baseline vs Proposed (Div-Free + Boundary-Tangent) polynomial reconstructions from noisy 3D velocity probes. Drag either viewport to orbit in sync.">?</button>
+                <button class="tip-badge" type="button" data-tip="Read-only 3D benchmark comparing Proposed (Tangent + Div-Free, left) vs Baseline (right) polynomial reconstructions from noisy 3D velocity probes. Drag either viewport to orbit in sync.">?</button>
               </div>
               <div class="form-row">
-                <label for="f3d-baseline-mode">Left baseline model</label>
+                <label for="f3d-baseline-mode">Baseline model (right)</label>
                 <select id="f3d-baseline-mode">
                   <option value="unconstrained">Unconstrained (leaks &amp; compressible)</option>
                   <option value="tangential">Tangential only (∇·ξ ≠ 0)</option>
@@ -321,7 +328,7 @@
               <div class="card-head tight">
                 <h2>
                   3D PIV laser sheet &amp; volume
-                  <button class="tip-badge" type="button" data-tip="Slices the polyhedron with a laser-sheet PIV cross-section showing projected velocity arrows. The translucent icosphere droplet tracks exact divergence-theorem volume V(t)/V₀: locked at 1.000 under Div-Free Tangential while baselines swell, shrink, or breach walls.">?</button>
+                  <button class="tip-badge" type="button" data-tip="Slices the polyhedron with a laser-sheet PIV cross-section showing projected velocity arrows. The translucent icosphere droplet estimates volume V(t)/V₀ numerically via the triangulated mesh: the continuous divergence-free flow preserves volume, while unconstrained or compressible baselines swell, shrink, or breach walls.">?</button>
                 </h2>
               </div>
               <div class="form-row">
@@ -333,7 +340,7 @@
                   <button type="button" data-axis="x">X</button>
                 </div>
               </div>
-              <div class="slider-row">
+              <div class="slider-row" id="f3d-slice-pos-row">
                 <label><span>Slice position</span><strong id="f3d-slice-pos-val">0.00</strong></label>
                 <input id="f3d-slice-pos" type="range" min="-0.8" max="0.8" value="0" step="0.05">
               </div>
@@ -353,11 +360,6 @@
                 <input id="f3d-show-probes" type="checkbox">
                 <span>Show 3D probe sites</span>
               </label>
-              <div class="btn-row">
-                <button id="f3d-play-btn" class="btn primary small" type="button" aria-pressed="true">Pause</button>
-                <button id="f3d-replay-btn" class="btn ghost small" type="button">Replay</button>
-                <button id="f3d-cam-reset" class="btn ghost small" type="button">Reset cam</button>
-              </div>
             </div>
           </div>
         </div>
@@ -373,7 +375,7 @@
             </div>
 
             <div class="toolbar-right">
-              <label class="tb-check" data-tip="Snap dragged points and lines to existing crossings, conic points, and the grid. Hold Shift while dragging to disable snapping.">
+              <label class="tb-check" id="tb-snap-wrap" data-tip="Snap dragged points and lines to existing crossings, conic points, and the grid. Hold Shift while dragging to disable snapping.">
                 <input id="tb-snap" type="checkbox" checked>
                 <span>Snap</span>
               </label>
@@ -393,21 +395,64 @@
                 <select id="tb-gen-select"></select>
               </div>
 
-              <div class="tb-select-wrap" id="tb-layer-wrap" hidden data-tip="Choose the scalar heatmap rendered inside Σ.">
-                <label for="tb-layer-select">Map:</label>
-                <select id="tb-layer-select">
-                  <option value="vorticity">Vorticity ω</option>
-                  <option value="speed">Speed |ξ|</option>
-                  <option value="divergence">|∇·ξ|</option>
-                  <option value="none">None</option>
-                </select>
+              <button id="tb-pin-inspector" class="btn ghost small" type="button" hidden aria-pressed="false" data-tip="Toggle the numeric coordinate & value editor panel for the selected canvas pin.">Pin editor</button>
+
+              <div class="tb-popover-wrap" id="tb-view-wrap">
+                <button id="tb-view-btn" class="btn ghost small tb-dropdown-btn" type="button" aria-expanded="false" aria-controls="tb-view-menu" data-tip="Display options: heatmap scale, PIV layers, grid, axes, and labels.">
+                  <span>View</span>
+                  <span class="browse-caret" aria-hidden="true">▾</span>
+                </button>
+                <div id="tb-view-menu" class="tb-popover-menu" hidden>
+                  <div class="tb-view-section" id="tb-view-fields-sec" hidden>
+                    <label class="tb-view-select-row" for="tb-layer-select">
+                      <span>Scalar map</span>
+                      <select id="tb-layer-select">
+                        <option value="vorticity">Vorticity ω</option>
+                        <option value="speed">Speed |ξ|</option>
+                        <option value="divergence">|∇·ξ|</option>
+                        <option value="none">None</option>
+                      </select>
+                    </label>
+                    <label class="checkbox-row compact">
+                      <input id="fld-show-piv" type="checkbox" checked>
+                      <span>PIV quiver grid</span>
+                    </label>
+                    <label class="checkbox-row compact">
+                      <input id="fld-show-particles" type="checkbox" checked>
+                      <span>Laser comet tracers</span>
+                    </label>
+                    <label class="checkbox-row compact">
+                      <input id="fld-show-parcel" type="checkbox" checked>
+                      <span>Fluid parcel <span class="mono-subtle">A(t)/A₀</span></span>
+                    </label>
+                    <hr class="tb-menu-sep">
+                  </div>
+                  <label class="checkbox-row compact">
+                    <input id="view-grid" type="checkbox" checked>
+                    <span>Show grid</span>
+                  </label>
+                  <label class="checkbox-row compact">
+                    <input id="view-axes" type="checkbox" checked>
+                    <span>Show axes</span>
+                  </label>
+                  <label class="checkbox-row compact">
+                    <input id="view-labels" type="checkbox" checked>
+                    <span>Show labels</span>
+                  </label>
+                </div>
               </div>
 
               <button id="tb-fld-play" class="btn ghost small" type="button" hidden aria-pressed="true">Pause</button>
               <button id="tb-fld-replay" class="btn ghost small" type="button" hidden>Replay</button>
+              <button id="tb-f3d-cam-reset" class="btn ghost small" type="button" hidden data-tip="Reset 3D orbit camera orientation and zoom.">Reset cam</button>
 
               <button id="tb-toggle-cone-view" class="btn ghost small" type="button" aria-pressed="true" data-tip="Show or hide the interactive 3D cone / RP² projective disk panel beside the 2D canvas.">Cone view</button>
             </div>
+          </div>
+
+          <div id="fld-story-banner" class="story-banner" hidden>
+            <strong id="fld-story-lead">Same measurements. Left respects the walls and preserves area; right does not.</strong>
+            <span id="fld-story-meta" class="story-meta"></span>
           </div>
 
           <div class="canvas-deck" id="canvas-deck">
@@ -417,13 +462,9 @@
                 <span id="fld-prop-subbadge" class="badge-pill accent"></span>
               </div>
               <div class="canvas-stage-box">
-                <canvas id="main-canvas" class="viz-canvas main-canvas"></canvas>
+                <canvas id="main-canvas" class="viz-canvas main-canvas" aria-label="Primary interactive geometry and proposed vector field canvas"></canvas>
                 <div id="probe-pill" class="probe-pill" aria-live="off">(0.00, 0.00)</div>
-                <div class="canvas-dock" role="toolbar" aria-label="Graphics view controls">
-                  <button id="dock-grid" class="dock-btn" type="button" aria-pressed="true" data-tip="Toggle grid">Grid</button>
-                  <button id="dock-axes" class="dock-btn" type="button" aria-pressed="true" data-tip="Toggle axes">Axes</button>
-                  <button id="dock-labels" class="dock-btn" type="button" aria-pressed="true" data-tip="Toggle object labels">Lbl</button>
-                  <span class="dock-sep" aria-hidden="true"></span>
+                <div class="canvas-dock" role="toolbar" aria-label="Zoom controls">
                   <button id="tb-zoom-out" class="dock-btn icon" type="button" aria-label="Zoom out" data-tip="Zoom out">−</button>
                   <button id="tb-fit" class="dock-btn icon" type="button" aria-label="Fit view" data-tip="Fit view">⌂</button>
                   <button id="tb-zoom-in" class="dock-btn icon" type="button" aria-label="Zoom in" data-tip="Zoom in">+</button>
@@ -436,7 +477,7 @@
                 <span id="fld-base-subbadge" class="badge-pill warn"></span>
               </div>
               <div class="canvas-stage-box">
-                <canvas id="fld-base-canvas" class="viz-canvas main-canvas"></canvas>
+                <canvas id="fld-base-canvas" class="viz-canvas main-canvas" aria-label="Baseline unconstrained vector field comparison canvas"></canvas>
               </div>
             </div>
             <div class="canvas-slot cone-slot" id="cone-slot">
@@ -444,29 +485,50 @@
                 <div class="seg-group compact" role="group" aria-label="Coning projection">
                   <button id="cone-mode-3d" type="button" aria-pressed="true" data-tip="Rotatable 3D central cone fanning from (0,0,0) up through the affine slice z = 1 and meeting the equatorial plane H∞: z = 0.">3D Cone</button>
                   <button id="cone-mode-rp2" type="button" aria-pressed="false" data-tip="Projective hemisphere disk RP² where the boundary circle IS H∞: z = 0. Parallel lines visibly meet on the boundary with multiplicity badges.">RP² Disk</button>
+                  <button id="cone-mode-shi-ish" type="button" aria-pressed="false" hidden data-tip="Compare Shi(3) and Ish(3) side-by-side on RP²: same exponents (1,3,3) and 16 chambers, yet Ish(3) has a 4-fold flat on H∞.">Shi ↔ Ish</button>
                 </div>
                 <button id="cone-cam-reset" class="btn ghost small" type="button">Reset</button>
               </div>
-              <canvas id="cone-canvas" class="viz-canvas cone-canvas"></canvas>
+              <canvas id="cone-canvas" class="viz-canvas cone-canvas" aria-label="Projective coning and RP2 disk visualization"></canvas>
             </div>
+          </div>
+
+          <div id="fld-colorbar-wrap" class="colorbar-strip" hidden>
+            <span id="fld-cb-label" class="cb-label">Vorticity ω</span>
+            <span id="fld-cb-min" class="cb-tick">−1.5</span>
+            <div id="fld-cb-bar" class="cb-bar diverging" aria-hidden="true"></div>
+            <span id="fld-cb-max" class="cb-tick">+1.5</span>
+            <span id="fld-cb-clip" class="cb-clip" hidden>clipped</span>
+          </div>
+
+          <div id="fld-area-chart-wrap" class="area-chart-strip" hidden>
+            <div class="area-chart-head">
+              <span>Fluid parcel area ratio <span class="mono-subtle">A(t)/A₀</span></span>
+              <span class="area-chart-legend">
+                <span class="legend-chip"><span class="swatch-line solid-teal"></span>Proposed</span>
+                <span class="legend-chip" id="fld-area-base-leg"><span class="swatch-line dashed-red"></span>Baseline</span>
+              </span>
+            </div>
+            <canvas id="fld-area-chart" class="area-chart-canvas" aria-label="Fluid parcel area ratio A(t)/A0 over time"></canvas>
           </div>
 
           <div class="fields-3d-deck" id="fields-3d-deck" hidden>
             <div class="f3d-panel">
               <div class="f3d-head">
-                <strong id="f3d-base-title">Baseline: Unconstrained</strong>
-                <span id="f3d-base-badge" class="badge-pill warn"></span>
+                <strong id="f3d-prop-title">Proposed: Tangent + Div-Free</strong>
+                <span id="f3d-prop-badge" class="badge-pill accent"></span>
               </div>
-              <canvas id="f3d-base-canvas" class="viz-canvas f3d-canvas"></canvas>
+              <canvas id="f3d-prop-canvas" class="viz-canvas f3d-canvas" aria-label="Proposed 3D divergence-free boundary-tangent vector field"></canvas>
             </div>
             <div class="f3d-panel">
               <div class="f3d-head">
-                <strong id="f3d-prop-title">Proposed: Div-Free + Tangent</strong>
-                <span id="f3d-prop-badge" class="badge-pill accent"></span>
+                <strong id="f3d-base-title">Baseline: Unconstrained</strong>
+                <span id="f3d-base-badge" class="badge-pill warn"></span>
               </div>
-              <canvas id="f3d-prop-canvas" class="viz-canvas f3d-canvas"></canvas>
+              <canvas id="f3d-base-canvas" class="viz-canvas f3d-canvas" aria-label="Baseline 3D vector field comparison"></canvas>
             </div>
           </div>
+          <div id="stage-sr-summary" class="sr-only" aria-live="polite"></div>
         </div>
 
         <!-- BOTTOM ANALYTICS: ARRANGEMENTS -->
@@ -475,17 +537,21 @@
             <div class="card-head tight">
               <h2>
                 Logarithmic derivations &amp; Saito criterion
-                <button class="tip-badge" type="button" data-tip="D(A) = {θ ∈ S³ : θ(α_H) ∈ α_H S ∀H ∈ A} over S = Q[x,y,z]. By Saito's criterion, A is free iff three homogeneous generators satisfy Σdᵢ = |A| and det M = c·Q(A) with c ∈ Q×. Click any generator row to visualize it on z = 1.">?</button>
+                <button class="tip-badge" type="button" data-tip="D(A) = {θ ∈ S³ : θ(α_H) ∈ α_H S ∀H ∈ A} over S = Q[x,y,z]. By Saito's criterion, A is free iff three homogeneous generators satisfy Σdᵢ = |A| and det M = c·Q(A) with c ∈ Q×.">?</button>
               </h2>
               <div id="arr-status-badge" class="status-badge"></div>
             </div>
+            <div id="arr-verdict-headline" class="verdict-headline"></div>
             <div class="stat-strip" id="arr-stats"></div>
             <div class="algebra-split">
               <div>
-                <h4>Minimal generators <span class="mono-subtle">(click to visualize)</span></h4>
-                <div id="arr-gens-list" class="gen-list"></div>
-                <h4>Saito certificate</h4>
-                <div id="arr-saito-box" class="saito-box"></div>
+                <details class="details-fold" id="arr-cert-details">
+                  <summary id="arr-cert-summary">Generators &amp; Saito certificate</summary>
+                  <h4>Minimal generators <span class="mono-subtle">(click to visualize)</span></h4>
+                  <div id="arr-gens-list" class="gen-list"></div>
+                  <h4>Saito certificate</h4>
+                  <div id="arr-saito-box" class="saito-box"></div>
+                </details>
               </div>
               <div>
                 <h4>
@@ -508,7 +574,9 @@
               </h2>
               <span id="ch-reached-label" class="badge-pill accent"></span>
             </div>
+            <div id="ch-verdict-headline" class="verdict-headline"></div>
             <div class="stat-strip" id="ch-stats"></div>
+            <div id="ch-profile-chips" class="profile-chips"></div>
             <div id="ch-count-strip" class="count-strip"></div>
             <div class="legend-strip">
               <span class="legend-chip"><span class="swatch" style="background:rgba(206,88,42,0.22);border:1px solid #ce582a"></span>3-gon</span>
@@ -526,13 +594,16 @@
             <div class="card">
               <div class="card-head tight">
                 <h2>
-                  Fit diagnostics, conservation &amp; seam smoothness
-                  <button class="tip-badge" type="button" data-tip="Reports exact numerical subspace dimension, observation rank, pin RMSE, max exterior normal velocity |ξ·n|, mean interior |∇·ξ|, live parcel area A(t)/A₀, wall escapes, and the max derivative jump across all shared interior seams at orders C⁰, C¹, and C².">?</button>
+                  Proposed vs Baseline comparison
+                  <button class="tip-badge" type="button" data-tip="Compares Pin RMSE, max exterior wall leakage |ξ·n|, mean interior divergence |∇·ξ|, and advected parcel area ratio A(t)/A₀ (plus wall escapes). Expand Details for space dimension, observation rank, and seam derivative jumps.">?</button>
                 </h2>
                 <span id="fld-status-badge" class="status-badge"></span>
               </div>
-              <div class="stat-strip" id="fld-stats"></div>
-              <div class="jump-strip" id="fld-jumps"></div>
+              <div class="stat-strip paired-grid" id="fld-stats"></div>
+              <details class="details-fold" id="fld-tech-details" style="margin-top:8px">
+                <summary id="fld-tech-summary">Details (dim, rank, seam jumps)</summary>
+                <div class="jump-strip" id="fld-jumps"></div>
+              </details>
             </div>
           </div>
           <div id="bottom-fields-3d" class="mode-sub">
@@ -540,7 +611,7 @@
               <div class="card-head tight">
                 <h2>
                   3D space dimensions &amp; conservation comparison
-                  <button class="tip-badge" type="button" data-tip="Compares the baseline polynomial fit against the boundary-tangent divergence-free fit on the same noisy 3D velocity probes. Notice how the proposed model locks wall leakage |ξ·n| ≈ 0, divergence |∇·ξ| ≈ 0, wall escapes = 0, and droplet volume V(t)/V₀ ≈ 1.000.">?</button>
+                  <button class="tip-badge" type="button" data-tip="Compares the Proposed boundary-tangent divergence-free fit (left / row 1) against the Baseline fit (right / row 2) on the same noisy 3D velocity probes. Notice how the proposed model locks wall leakage |ξ·n| ≈ 0, divergence |∇·ξ| ≈ 0, wall escapes = 0, and droplet volume V(t)/V₀ ≈ 1.000.">?</button>
                 </h2>
                 <span id="f3d-status-badge" class="status-badge free">3D PIV Benchmark</span>
               </div>
@@ -573,6 +644,6 @@
   </footer>
   <noscript>Enable JavaScript to run Arrangement Lab.</noscript>
 
-  <script type="module" src="js/app.js?v=9"></script>
+  <script type="module" src="js/app.js?v=14"></script>
 </body>
 </html>

@@ -109,8 +109,12 @@ class DivergenceFreeGaussian:
         """
         G, C = self.gram, np.asarray(normal_rows, dtype=float)
         B = np.asarray(targets, dtype=float)
-        if self._normal_equations is None or self._normal_equations[0] is not normal_rows:
-            self._normal_equations = (normal_rows, G.T @ G, C.T @ C)
+        if (
+            self._normal_equations is None
+            or self._normal_equations[0].shape != C.shape
+            or not np.array_equal(self._normal_equations[0], C)
+        ):
+            self._normal_equations = (C.copy(), G.T @ G, C.T @ C)
         _, GtG, CtC = self._normal_equations
         rhs = G.T @ B
         if normal_targets is not None:

@@ -252,9 +252,10 @@ export function leastSquares(A, b, m, n, rcond = 1e-12) {
 }
 
 // Minimum-norm SVD fit min ||c||_2 subject to min ||A c - b||_2 WITHOUT column rescaling.
-// Because A is expressed in an L^2-orthonormal reduced basis, ||c||_2^2 equals L^2 energy.
+// Because coefficients use bounding-box shifted-Legendre normalization, ||c||_2 measures coefficient norm.
+// Optional sRef supplies an unprojected row scale so pure constraint-projection roundoff is treated as zero.
 // Returns { c0, rank, nullity, kernelBasis (n x nullity), rmse, residualNorm, sMax }.
-export function minNormFit(A, b, m, n, rcond = 1e-10) {
+export function minNormFit(A, b, m, n, rcond = 1e-10, sRef = 0) {
   if (n === 0) {
     let rss = 0;
     for (let i = 0; i < m; i++) rss += b[i] * b[i];
@@ -285,7 +286,8 @@ export function minNormFit(A, b, m, n, rcond = 1e-10) {
   const { U, S, V } = svd(A, m, n);
   const r = S.length; // min(m, n)
   const sMax = S[0] || 0;
-  const tol = Math.max(m, n) * rcond * (sMax || 1.0);
+  const effScale = Math.max(sMax, sRef || 0, 1.0);
+  const tol = Math.max(m, n) * rcond * effScale;
   let rank = 0;
   const utb = new Float64Array(r);
   for (let k = 0; k < r; k++) {
@@ -314,12 +316,33 @@ export function minNormFit(A, b, m, n, rcond = 1e-10) {
   const rmse = Math.sqrt(rss / m);
   const nullity = n - rank;
 
+  // Build kernelBasis from the exact same singular subspace retained above.
   let kernelBasis = new Float64Array(0);
   if (nullity > 0) {
-    const ns = nullspace(A, m, n, rcond);
+    kernelBasis = new Float64Array(n * nullity);
+    // V has shape n x r; if r < n, augment with orthogonal complement via nullspace fallback.
+    if (r === n) {
+      for (let col = 0; col < nullity; col++) {
+        const vk = rank + col;
+        let bestAbs = -1;
+        let sign = 1;
+        for (let row = 0; row < n; row++) {
+          const val = V[row * r + vk];
+          kernelBasis[row * nullity + col] = val;
+          if (Math.abs(val) > bestAbs) {
+            bestAbs = Math.abs(val);
+            sign = val < 0 ? -1 : 1;
+          }
+        }
+        if (sign < 0) {
+          for (let row = 0; row < n; row++) kernelBasis[row * nullity + col] *= -1;
+        }
+      }
+      return { c0, rank, nullity, kernelBasis, rmse, residualNorm, sMax };
+    }
+    const ns = nullspace(A, m, n, sRef > sMax ? rcond * (sRef / Math.max(sMax, 1e-30)) : rcond);
     kernelBasis = ns.Z;
     const cols = ns.dim;
-    // If rank agrees with nullspace dim, orient each column deterministically.
     for (let col = 0; col < cols; col++) {
       let bestAbs = -1;
       let sign = 1;

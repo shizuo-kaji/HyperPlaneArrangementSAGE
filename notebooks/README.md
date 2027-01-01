@@ -9,7 +9,7 @@ Start with **1** for hyperplane arrangements or **6** for field reconstruction. 
 | [Inspect Ziegler B (mdr 5) vs A (mdr 6)](https://shizuo-kaji.github.io/HyperPlaneArrangementSAGE/#arrangements?preset=ziegler_b) | [3](arrangements/logarithmic_vector_fields.ipynb) computes the generators. [3b](arrangements/logarithmic_forms.ipynb) explores duality and resolutions. |
 | [Test Addition–Deletion on Close-to-Free](https://shizuo-kaji.github.io/HyperPlaneArrangementSAGE/#arrangements?preset=close_to_free) | [5](arrangements/close_to_free.ipynb) studies deletions, restrictions, and SPOG boundaries. |
 | [Minimize chambers for B₂ (25) vs non-B₂ (26)](https://shizuo-kaji.github.io/HyperPlaneArrangementSAGE/#chambers?preset=b2_2222) | [2](chambers/planar_chambers.ipynb) certifies planar bounds; [2a](chambers/offset_spectrum.ipynb) proves higher-dimensional offset gaps. |
-| [Drag velocities, vortex & invisible kernel on L-Shape](https://shizuo-kaji.github.io/HyperPlaneArrangementSAGE/#fields?preset=l_shape_domain) | [6a](reconstruction/patch_interpolation.ipynb) compares exact local interpolation with numerical Legendre fits. |
+| [Drag velocities, vortex & unpinned flow modes on L-Shape](https://shizuo-kaji.github.io/HyperPlaneArrangementSAGE/#fields?preset=l_shape_domain) | [6a](reconstruction/patch_interpolation.ipynb) compares exact local interpolation with numerical Legendre fits. |
 
 For local use, follow the [web app instructions](../README.md#interactive-web-app).
 

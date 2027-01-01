@@ -2,7 +2,7 @@
 // planar complexes built directly from bounded chambers of a line arrangement.
 // Planar curl / vorticity convention: omega = dv/dx - du/dy everywhere.
 
-import { leastSquares, matMul, matVec, minNormFit, nullspace } from './linalg.js';
+import { leastSquares, matMul, matVec, minNormFit, nullspace, svd } from './linalg.js';
 import { ensureCCW, polyCentroid, signedPolyArea } from './planar.js';
 import { legendreAll } from './ui.js';
 
@@ -104,9 +104,7 @@ export function buildComplexFromPolys(cellPolys) {
   }
   if (!cells.length) { minX = -1; maxX = 1; minY = -1; maxY = 1; }
 
-  const key = cells
-    .map((c) => c.verts.map(([x, y]) => `${x.toFixed(4)},${y.toFixed(4)}`).join(';'))
-    .join('|');
+  const key = JSON.stringify(cells.map((c) => c.verts));
 
   return {
     cells,
@@ -159,8 +157,8 @@ export function clampPointToComplex(complex, x, y) {
   return best;
 }
 
-// L^2(cell)-orthonormalized shifted-Legendre polynomial basis and partial derivatives.
-// int_{-1}^1 P_n(t)^2 dt = 2 / (2n + 1), so scale by sqrt((2a+1)/(2 hx)) * sqrt((2b+1)/(2 hy)).
+// Bounding-box shifted-Legendre tensor-product basis and partial derivatives.
+// Orthonormal on each cell's axis-aligned bounding box [mid-half, mid+half].
 export function evalCellBasis(cell, pairs, deg, x, y, dxOrder = 0, dyOrder = 0) {
   const u = (x - cell.mid[0]) / cell.half[0];
   const v = (y - cell.mid[1]) / cell.half[1];
@@ -384,21 +382,184 @@ function assemblePinSystem(complex, space, velPins, vortexPins) {
 
   const m = rawRows.length;
   const Araw = new Float64Array(m * space.totalCols);
-  rawRows.forEach((r, idx) => Araw.set(r, idx * space.totalCols));
+  let rawNormSq = 0;
+  rawRows.forEach((r, idx) => {
+    Araw.set(r, idx * space.totalCols);
+    for (let j = 0; j < r.length; j++) rawNormSq += r[j] * r[j];
+  });
+  const sRef = Math.sqrt(rawNormSq);
   const A = m > 0 && space.dim > 0 ? matMul(Araw, space.Z, m, space.totalCols, space.dim) : new Float64Array(0);
   const b = Float64Array.from(rhs);
-  return { A, b, m, blocks, activeVel, activeVort };
+  return { A, b, m, sRef, blocks, activeVel, activeVort };
 }
 
-export function solveFieldFit2D(complex, space, { velPins = [], vortexPins = [], kernelMode = 0, kernelAmp = 0 } = {}) {
-  const { A, b, m, activeVel, activeVort } = assemblePinSystem(complex, space, velPins, vortexPins);
-  const fit = minNormFit(A, b, m, space.dim, 1e-10);
+export function solveFieldFit2D(
+  complex,
+  space,
+  {
+    velPins = [],
+    vortexPins = [],
+    kernelMode = 0,
+    kernelAmp = 0,
+    freeWeights = null,
+    isolateNullMode = false,
+    computeNullModes = true,
+  } = {},
+) {
+  const { A, b, m, sRef, activeVel, activeVort } = assemblePinSystem(complex, space, velPins, vortexPins);
+  const fit = minNormFit(A, b, m, space.dim, 1e-10, sRef);
 
-  const coeffs = new Float64Array(fit.c0);
-  const clampedMode = fit.nullity > 0 ? Math.max(0, Math.min(fit.nullity - 1, kernelMode)) : 0;
-  if (fit.nullity > 0 && kernelAmp !== 0) {
+  // Build Dirichlet-smoothness-ordered, RMS-speed-normalized, sign-stabilized (+ = CCW swirl) nullspace modes
+  let nModes = 0;
+  const modeVecs = [];
+  if (fit.nullity > 0 && computeNullModes && space.dim > 0) {
+    const samples = [];
+    for (let c = 0; c < complex.cells.length; c++) {
+      const cell = complex.cells[c];
+      let added = 0;
+      for (const a of [-0.6, 0, 0.6]) {
+        for (const bvCoord of [-0.6, 0, 0.6]) {
+          const px = cell.mid[0] + a * cell.half[0];
+          const py = cell.mid[1] + bvCoord * cell.half[1];
+          if (!pointInCell(cell, px, py, 1e-7)) continue;
+          samples.push({
+            c,
+            bv: evalCellBasis(cell, space.pairs, space.deg, px, py, 0, 0),
+            bx: evalCellBasis(cell, space.pairs, space.deg, px, py, 1, 0),
+            by: evalCellBasis(cell, space.pairs, space.deg, px, py, 0, 1),
+          });
+          added++;
+        }
+      }
+      if (!added) {
+        const [px, py] = cell.centroid;
+        samples.push({
+          c,
+          bv: evalCellBasis(cell, space.pairs, space.deg, px, py, 0, 0),
+          bx: evalCellBasis(cell, space.pairs, space.deg, px, py, 1, 0),
+          by: evalCellBasis(cell, space.pairs, space.deg, px, py, 0, 1),
+        });
+      }
+    }
+
+    const full0 = matVec(space.Z, fit.c0, space.totalCols, space.dim);
+    let rms0Sq = 0;
+    for (const s of samples) {
+      const base = s.c * 2 * space.nMon;
+      let u = 0, v = 0;
+      for (let i = 0; i < space.nMon; i++) {
+        u += full0[base + i] * s.bv[i];
+        v += full0[base + space.nMon + i] * s.bv[i];
+      }
+      rms0Sq += u * u + v * v;
+    }
+    const vRef = Math.max(0.45, samples.length ? Math.sqrt(rms0Sq / samples.length) : 0.45);
+
+    const q = Math.min(fit.nullity, 32);
+    const Ksub = new Float64Array(space.dim * q);
     for (let i = 0; i < space.dim; i++) {
-      coeffs[i] += kernelAmp * fit.kernelBasis[i * fit.nullity + clampedMode];
+      for (let r = 0; r < q; r++) {
+        Ksub[i * q + r] = fit.kernelBasis[i * fit.nullity + r];
+      }
+    }
+
+    if (q === 1) {
+      const vec = new Float64Array(space.dim);
+      for (let i = 0; i < space.dim; i++) vec[i] = Ksub[i];
+      modeVecs.push(vec);
+      nModes = 1;
+    } else {
+      const Fsub = matMul(space.Z, Ksub, space.totalCols, space.dim, q);
+      const mRows = 4 * samples.length;
+      const Mgrad = new Float64Array(mRows * q);
+      for (let si = 0; si < samples.length; si++) {
+        const s = samples[si];
+        const base = s.c * 2 * space.nMon;
+        const rOff = 4 * si * q;
+        for (let r = 0; r < q; r++) {
+          let ux = 0, uy = 0, vx = 0, vy = 0;
+          for (let i = 0; i < space.nMon; i++) {
+            const cu = Fsub[(base + i) * q + r];
+            const cv = Fsub[(base + space.nMon + i) * q + r];
+            ux += cu * s.bx[i];
+            uy += cu * s.by[i];
+            vx += cv * s.bx[i];
+            vy += cv * s.by[i];
+          }
+          Mgrad[rOff + r] = ux;
+          Mgrad[rOff + q + r] = uy;
+          Mgrad[rOff + 2 * q + r] = vx;
+          Mgrad[rOff + 3 * q + r] = vy;
+        }
+      }
+      const { V } = svd(Mgrad, mRows, q);
+      nModes = Math.min(q, 3);
+      for (let j = 0; j < nModes; j++) {
+        const col = q - 1 - j; // ascending gradient energy = smoothest global swirl first
+        const vec = new Float64Array(space.dim);
+        for (let i = 0; i < space.dim; i++) {
+          let acc = 0;
+          for (let r = 0; r < q; r++) acc += Ksub[i * q + r] * V[r * q + col];
+          vec[i] = acc;
+        }
+        modeVecs.push(vec);
+      }
+    }
+
+    for (let j = 0; j < nModes; j++) {
+      const fj = matVec(space.Z, modeVecs[j], space.totalCols, space.dim);
+      let rmsJSq = 0;
+      let swirlJ = 0;
+      let maxSpd = -1;
+      let firstVel = 1;
+      for (const s of samples) {
+        const base = s.c * 2 * space.nMon;
+        let u = 0, v = 0, dudy = 0, dvdx = 0;
+        for (let i = 0; i < space.nMon; i++) {
+          const cu = fj[base + i];
+          const cv = fj[base + space.nMon + i];
+          u += cu * s.bv[i];
+          v += cv * s.bv[i];
+          dudy += cu * s.by[i];
+          dvdx += cv * s.bx[i];
+        }
+        const spd2 = u * u + v * v;
+        rmsJSq += spd2;
+        swirlJ += dvdx - dudy;
+        if (spd2 > maxSpd) {
+          maxSpd = spd2;
+          firstVel = Math.abs(u) >= Math.abs(v) ? u : v;
+        }
+      }
+      const rmsJ = samples.length ? Math.sqrt(rmsJSq / samples.length) : 1;
+      const sgn = Math.abs(swirlJ) > 1e-7 ? (swirlJ >= 0 ? 1 : -1) : (firstVel >= 0 ? 1 : -1);
+      const scale = sgn * (vRef / Math.max(rmsJ, 1e-6));
+      const vec = modeVecs[j];
+      for (let i = 0; i < space.dim; i++) vec[i] *= scale;
+    }
+  }
+
+  const clampedMode = fit.nullity > 0 ? Math.max(0, Math.min(fit.nullity - 1, kernelMode)) : 0;
+  const wArr = new Array(nModes).fill(0);
+  if (nModes > 0) {
+    if (Array.isArray(freeWeights)) {
+      for (let j = 0; j < nModes; j++) wArr[j] = Number(freeWeights[j] || 0);
+    } else if (kernelAmp !== 0) {
+      wArr[Math.min(nModes - 1, clampedMode)] = kernelAmp;
+    }
+  }
+
+  const isolatedNull = Boolean(isolateNullMode && fit.nullity > 0 && nModes > 0);
+  const coeffs = isolatedNull ? new Float64Array(space.dim) : new Float64Array(fit.c0);
+  if (nModes > 0) {
+    if (isolatedNull && wArr.every((w) => Math.abs(w) < 1e-9)) {
+      wArr[0] = 1.0;
+    }
+    for (let j = 0; j < nModes; j++) {
+      const wj = wArr[j];
+      if (wj === 0) continue;
+      const vec = modeVecs[j];
+      for (let i = 0; i < space.dim; i++) coeffs[i] += wj * vec[i];
     }
   }
 
@@ -419,9 +580,14 @@ export function solveFieldFit2D(complex, space, { velPins = [], vortexPins = [],
   };
 
   const evalVelocity = (x, y) => {
-    const owners = findCellsContaining(complex, x, y, 1e-6);
+    const owners = findCellsContaining(complex, x, y, 1e-5);
     if (!owners.length) return null;
-    return evalCellRaw(owners[0], x, y);
+    let u = 0, v = 0;
+    for (const c of owners) {
+      const [cu, cv] = evalCellRaw(c, x, y);
+      u += cu; v += cv;
+    }
+    return [u / owners.length, v / owners.length];
   };
 
   const evalVelocityExtended = (x, y, hintCell = -1) => {
@@ -439,18 +605,21 @@ export function solveFieldFit2D(complex, space, { velPins = [], vortexPins = [],
   };
 
   const evalVorticity = (x, y) => {
-    const owners = findCellsContaining(complex, x, y, 1e-6);
+    const owners = findCellsContaining(complex, x, y, 1e-5);
     if (!owners.length) return null;
-    const c = owners[0];
-    const bx = evalCellBasis(complex.cells[c], space.pairs, space.deg, x, y, 1, 0);
-    const by = evalCellBasis(complex.cells[c], space.pairs, space.deg, x, y, 0, 1);
-    const base = c * 2 * space.nMon;
-    let dvdx = 0, dudy = 0;
-    for (let i = 0; i < space.nMon; i++) {
-      dudy += full[base + i] * by[i];
-      dvdx += full[base + space.nMon + i] * bx[i];
+    let sum = 0;
+    for (const c of owners) {
+      const bx = evalCellBasis(complex.cells[c], space.pairs, space.deg, x, y, 1, 0);
+      const by = evalCellBasis(complex.cells[c], space.pairs, space.deg, x, y, 0, 1);
+      const base = c * 2 * space.nMon;
+      let dvdx = 0, dudy = 0;
+      for (let i = 0; i < space.nMon; i++) {
+        dudy += full[base + i] * by[i];
+        dvdx += full[base + space.nMon + i] * bx[i];
+      }
+      sum += dvdx - dudy;
     }
-    return dvdx - dudy;
+    return sum / owners.length;
   };
 
   const evalDivergence = (x, y) => {
@@ -467,14 +636,17 @@ export function solveFieldFit2D(complex, space, { velPins = [], vortexPins = [],
     return div;
   };
 
-  // Diagnostics: exterior wall leakage + whisker samples
+  // Diagnostics: exterior wall leakage (overall + per edge) + whisker samples
   let maxLeak = 0;
   const leakSamples = [];
+  const cellEdgeLeaks = complex.cells.map((cell) => new Array(cell.edges.length).fill(0));
   for (let c = 0; c < complex.cells.length; c++) {
     const cell = complex.cells[c];
     const base = c * 2 * space.nMon;
-    for (const e of cell.edges) {
+    for (let eIdx = 0; eIdx < cell.edges.length; eIdx++) {
+      const e = cell.edges[eIdx];
       if (!e.isExterior) continue;
+      let edgeMax = 0;
       const samples = 16;
       for (let s = 0; s < samples; s++) {
         const t = (s + 0.5) / samples;
@@ -487,9 +659,12 @@ export function solveFieldFit2D(complex, space, { velPins = [], vortexPins = [],
           v += full[base + space.nMon + i] * bv[i];
         }
         const val = u * e.normal[0] + v * e.normal[1];
-        if (Math.abs(val) > maxLeak) maxLeak = Math.abs(val);
+        const absVal = Math.abs(val);
+        if (absVal > edgeMax) edgeMax = absVal;
+        if (absVal > maxLeak) maxLeak = absVal;
         if (s % 2 === 0) leakSamples.push({ x: px, y: py, nx: e.normal[0], ny: e.normal[1], val });
       }
+      cellEdgeLeaks[c][eIdx] = edgeMax;
     }
   }
 
@@ -516,14 +691,16 @@ export function solveFieldFit2D(complex, space, { velPins = [], vortexPins = [],
     }
   }
 
-  // Seam jump staircase [C^0, C^1, C^2] across all shared interior edges
+  // Seam jump staircase [C^0, C^1, C^2] across all shared interior edges (overall + per seam)
   const seamJumps = [0, 0, 0];
+  const interfaceJumps = [];
   for (const iface of complex.interfaces) {
     if (iface.type !== 'edge') continue;
     const cell1 = complex.cells[iface.c1];
     const cell2 = complex.cells[iface.c2];
     const off1 = iface.c1 * 2 * space.nMon;
     const off2 = iface.c2 * 2 * space.nMon;
+    const localJumps = [0, 0, 0];
     for (let s = 1; s < 12; s++) {
       const t = s / 12;
       const px = iface.p0[0] + t * (iface.p1[0] - iface.p0[0]);
@@ -538,11 +715,14 @@ export function solveFieldFit2D(complex, space, { velPins = [], vortexPins = [],
               v1 += full[off1 + q * space.nMon + i] * b1[i];
               v2 += full[off2 + q * space.nMon + i] * b2[i];
             }
-            seamJumps[ord] = Math.max(seamJumps[ord], Math.abs(v1 - v2));
+            const d = Math.abs(v1 - v2);
+            if (d > localJumps[ord]) localJumps[ord] = d;
+            if (d > seamJumps[ord]) seamJumps[ord] = d;
           }
         }
       }
     }
+    interfaceJumps.push({ c1: iface.c1, c2: iface.c2, p0: iface.p0, p1: iface.p1, jumps: localJumps });
   }
 
   return {
@@ -550,14 +730,19 @@ export function solveFieldFit2D(complex, space, { velPins = [], vortexPins = [],
     numEqs: m,
     rank: fit.rank,
     nullity: fit.nullity,
+    truncatedNullspace: Boolean(fit.nullity > 32),
     kernelMode: clampedMode,
     kernelAmp: fit.nullity > 0 ? kernelAmp : 0,
+    freeModeCount: nModes,
+    isolatedNull,
     rmse: fit.rmse,
     residualNorm: fit.residualNorm,
     maxLeak,
     leakSamples,
+    cellEdgeLeaks,
     meanDiv: divCnt ? divSum / divCnt : 0,
     seamJumps,
+    interfaceJumps,
     activeVelCount: activeVel.length,
     activeVortCount: activeVort.length,
     evalVelocity,
@@ -695,7 +880,8 @@ export function defaultParcelSeed2D(complex, vortexPins = [], velPins = []) {
   }
 
   const distWall = minExteriorDist2D(complex, cx, cy);
-  const radius = Math.max(0.055 * maxSpan, Math.min(0.17 * maxSpan, 0.45 * distWall, 0.32 * minHalf));
+  const maxSafeRadius = Math.max(0, 0.85 * distWall);
+  const radius = Math.min(maxSafeRadius, Math.max(0.055 * maxSpan, Math.min(0.17 * maxSpan, 0.45 * distWall, 0.32 * minHalf)));
   return { center: [cx, cy], radius };
 }
 

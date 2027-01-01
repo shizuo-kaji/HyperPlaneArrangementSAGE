@@ -714,8 +714,6 @@ class PolyhedralComplex(SageObject):
     def _glue(self, bases, k, smoothness, *, sparse=False):
         offsets = list(itertools.accumulate(map(len, bases), initial=0))
         total = offsets[-1]
-        if total == 0:
-            return zero_matrix(self.K, 0, 0, sparse=sparse)
         # Only two cells contribute to any face. Avoid allocating a matrix
         # of full global width for every block before stacking them.
         entries = {}

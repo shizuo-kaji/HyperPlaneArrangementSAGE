@@ -113,8 +113,7 @@ def graded_piece(arrangement, degree, weighted, *, dimension_only):
     n, S = arrangement.n, arrangement.S
     if degree < 0 or not n:
         return 0 if dimension_only else VectorFieldModule([])
-    weights = (arrangement.multiplicity if weighted and arrangement.multiplicity is not None
-               else (1,) * arrangement.num_planes)
+    weights = arrangement._weights(weighted) or (1,) * arrangement.num_planes
     active = [i for i, m in enumerate(weights) if m]
     if n == 1:
         # Native univariate Sage rings index monomials by an integer.

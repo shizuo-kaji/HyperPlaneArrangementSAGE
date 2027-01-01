@@ -657,8 +657,9 @@ class HyperplaneArrangement(SageObject):
             return all(exact_quotient(value, form**m) is not None
                        for form, m, value in zip(self.linear_forms(), weights, values) if m)
         if weighted and self.multiplicity is not None:
+            weights = self._weights(True)
             return all((form**m).divides(value)
-                       for form, m, value in zip(self.linear_forms(), self.multiplicity, values) if m)
+                       for form, m, value in zip(self.linear_forms(), weights, values) if m)
         return all(form.divides(value) for form, value in zip(self.linear_forms(), values))
 
     def logarithmic_forms(self, p=1, *, weighted=False):
@@ -1505,12 +1506,13 @@ class HyperplaneArrangement(SageObject):
         """
         from .notebook import get_tqdm
 
+        b_values = tuple(b_range)
         tqdm = get_tqdm(quiet=True)
         found = None
         for a in tqdm(a_range):
             if found is not None:
                 break
-            for b in b_range:
+            for b in b_values:
                 if found is not None:
                     break
                 for c in [0, 1]:

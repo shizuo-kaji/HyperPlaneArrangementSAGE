@@ -65,6 +65,16 @@ def test_ridge_and_boundary_penalized_fits_solve_their_equations():
     homogeneous = kernel.fit_boundary_penalized(B, 0.05, 1.0, N)
     assert np.allclose(homogeneous, kernel.fit_boundary_penalized(B, 0.05, 1.0, N, np.zeros(5)))
 
+    # Mutating a supplied normal matrix in place must not reuse a stale CtC cache
+    K2 = DivergenceFreeGaussian([(0.0, 0.0)], 1.0)
+    N_mut = np.array([[2.0, 0.0]])
+    c_before = K2.fit_boundary_penalized([1.0, 1.0], ridge=0.0, weight=1.0, normal_rows=N_mut, jitter=0.0)
+    N_mut[0] = [0.0, 2.0]
+    c_after = K2.fit_boundary_penalized([1.0, 1.0], ridge=0.0, weight=1.0, normal_rows=N_mut, jitter=0.0)
+    c_fresh = K2.fit_boundary_penalized([1.0, 1.0], ridge=0.0, weight=1.0, normal_rows=N_mut.copy(), jitter=0.0)
+    assert np.allclose(c_after, c_fresh)
+    assert not np.allclose(c_before, c_after)
+
 
 def unit_square_mesh(n):
     nodes = [(i / n, j / n) for j in range(n + 1) for i in range(n + 1)]

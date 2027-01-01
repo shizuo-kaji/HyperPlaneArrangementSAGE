@@ -2,10 +2,10 @@
 
 ## 2026-12-27 · Arrangement Lab
 
-- [Arrangement Lab](README.md#interactive-web-app) unifies **Arrangements**, **Chambers**, and **Fields** around one shared planar line arrangement (`#arrangements`, `#chambers`, `#fields`, and `#fields3d`), replacing the earlier standalone `#spectrum`, `#recon2d`, and `#recon3d` tabs.
+- [Arrangement Lab](README.md#interactive-web-app) unifies **Arrangements**, **Chambers**, and **Fields** around one shared planar line arrangement (`#arrangements`, `#chambers`, `#fields`, and `#fields3d`), opening by default on **Fields · Pentagon** (`#fields?preset=pentagon_domain`) and replacing the earlier standalone `#spectrum`, `#recon2d`, and `#recon3d` tabs.
 - `docs/js/construction.js` adds dynamic GeoGebra-style constructions (points on lines, crossings, parallel/perpendicular lines, algebra input parser, and multiplicity editing syntax `^m`, `[m=...]`, `Weight(...)`, `Weights(...)`).
-- `docs/js/rational.js` and `docs/js/planar.js` support weighted logarithmic derivations, weighted Saito diagnostics, Ziegler multirestriction, exact `BigInt` flat masks, and parallel-family multiplicity editing. `computeMinimalGenerators3D` searches through degree 6 by default and reports `classification: 'undetermined'` when a truncated basis cannot decide freeness.
-- `docs/js/presets.js` provides 19 curated 2D presets across four categories with mode-specific featured chips and DOM-free SVG thumbnails; `docs/js/field_fit.js` and `docs/js/field_3d.js` implement 2D conforming piecewise shifted-Legendre fitting, 3D polyhedral benchmarks, PIV comet tracers, wall-departure detection, and Lagrangian area/volume preservation.
+- `docs/js/rational.js` and `docs/js/planar.js` support weighted logarithmic derivations, weighted Saito diagnostics, Ziegler multirestriction, exact `BigInt` flat masks, and parallel-family multiplicity editing. `computeMinimalGenerators3D` searches through degree 6 by default, and `saitoDiagnostic3D` reports `classification: 'undetermined'` when a truncated basis cannot decide freeness.
+- `docs/js/presets.js` provides 18 curated 2D presets across four categories with mode-curated catalogs, *What to observe* guides, and DOM-free SVG thumbnails; `docs/js/field_fit.js` and `docs/js/field_3d.js` implement 2D conforming piecewise shifted-Legendre fitting, 3D polyhedral benchmarks with observation guides, PIV comet tracers, wall-departure detection, and Lagrangian area/volume preservation.
 - The web update leaves the Sage API unchanged.
 
 ## 2026-12-27 · Piecewise polynomial interpolation

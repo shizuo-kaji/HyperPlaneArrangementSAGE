@@ -1,5 +1,5 @@
 // Synchronized dual 3D polyhedral PIV viewport:
-// Left = Baseline (Unconstrained or Tangential only), Right = Proposed (Div-Free Tangential).
+// Left = Proposed (Tangent + Div-Free), Right = Baseline (Unconstrained or Tangential only).
 // Renders RdBu face leakage, 3D laser-sheet PIV slice quiver, comet-streak PTV tracers with
 // face breach spheres, and a deforming icosphere droplet tracking exact V(t)/V0.
 

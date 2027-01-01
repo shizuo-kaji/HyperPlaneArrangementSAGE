@@ -206,13 +206,13 @@ velocities = report.field.evaluate([point for point, velocity in data])
 
 ## Interactive web app
 
-[Arrangement Lab](https://shizuo-kaji.github.io/HyperPlaneArrangementSAGE/) runs in the browser around one shared planar line arrangement with three linked views:
+[Arrangement Lab](https://shizuo-kaji.github.io/HyperPlaneArrangementSAGE/) opens on **Fields · Pentagon** (`#fields?preset=pentagon_domain`) and runs in the browser around one shared planar line arrangement with three linked views and guided *What to observe* notes for every example:
 
 | Mode | What to try | Direct link |
 | --- | --- | --- |
-| **Arrangements** | Build and edit lines and dynamic constructions (Move, Point, Line, Parallel, Perp, Algebra Input, undo/redo), vary hyperplane multiplicities $m(H)$ including $H_\infty : z = 0$, inspect weighted Addition–Deletion–Restriction and Ziegler multirestriction, view the 3D cone / $\mathbb{RP}^2$ disk, and visualize minimal logarithmic derivations $\theta_j$. | [Open Arrangements](https://shizuo-kaji.github.io/HyperPlaneArrangementSAGE/#arrangements) · [Ziegler B](https://shizuo-kaji.github.io/HyperPlaneArrangementSAGE/#arrangements?preset=ziegler_b) · [Close-to-Free](https://shizuo-kaji.github.io/HyperPlaneArrangementSAGE/#arrangements?preset=close_to_free) |
+| **Arrangements** | Build and edit lines and dynamic constructions (Move, Point, Line, Parallel, Perp, Algebra Input, undo/redo), vary hyperplane multiplicities $m(H)$ including $H_\infty : z = 0$, inspect weighted Addition–Deletion–Restriction and Ziegler multirestriction, view the 3D cone / $\mathbb{RP}^2$ disk (plus side-by-side $\mathrm{Shi}(3) \leftrightarrow \mathrm{Ish}(3)$), and visualize minimal logarithmic derivations $\theta_j$. | [Open Arrangements](https://shizuo-kaji.github.io/HyperPlaneArrangementSAGE/#arrangements) · [Ziegler Pair](https://shizuo-kaji.github.io/HyperPlaneArrangementSAGE/#arrangements?preset=ziegler_pair) · [Close-to-Free](https://shizuo-kaji.github.io/HyperPlaneArrangementSAGE/#arrangements?preset=close_to_free) |
 | **Chambers** | Drag parallel lines or step family multiplicities (`−`/`+`) to merge intersections, compare certified minima for $B_2$ (25) vs non-$B_2$ (26), and track reachable chamber counts. | [Open Chambers](https://shizuo-kaji.github.io/HyperPlaneArrangementSAGE/#chambers?preset=b2_2222) · [Non-$B_2$](https://shizuo-kaji.github.io/HyperPlaneArrangementSAGE/#chambers?preset=nonb2_2222) |
-| **Fields** | Browse 19 planar presets or 4 3D polyhedral benchmarks (`#fields3d`). In 2D, form conforming domains $\Sigma$, place velocity/vortex pins ($\omega = \partial_x v - \partial_y u$), toggle divergence-free and $C^{-1}/C^0/C^1/C^2$ gluing, inspect the invisible kernel $\kappa$, and compare side-by-side against an unconstrained baseline with PIV comet tracers and fluid parcel area/volume preservation ($A/A_0$, $V/V_0$). | [L-Shape](https://shizuo-kaji.github.io/HyperPlaneArrangementSAGE/#fields?preset=l_shape_domain) · [Square Ring](https://shizuo-kaji.github.io/HyperPlaneArrangementSAGE/#fields?preset=annulus_domain) · [3D Polyhedra](https://shizuo-kaji.github.io/HyperPlaneArrangementSAGE/#fields3d) |
+| **Fields** | Browse 18 planar presets or 4 3D polyhedral benchmarks (`#fields3d`). In 2D, form conforming domains $\Sigma$, place velocity/vortex pins ($\omega = \partial_x v - \partial_y u$), toggle divergence-free and $C^{-1}/C^0/C^1/C^2$ gluing, explore smooth unpinned flow modes, and compare Proposed (left) against an unconstrained baseline (right) on shared color scales with PIV comet tracers and live parcel area/volume plots ($A/A_0$, $V/V_0$). | [Pentagon](https://shizuo-kaji.github.io/HyperPlaneArrangementSAGE/#fields?preset=pentagon_domain) · [L-Shape](https://shizuo-kaji.github.io/HyperPlaneArrangementSAGE/#fields?preset=l_shape_domain) · [Square Ring](https://shizuo-kaji.github.io/HyperPlaneArrangementSAGE/#fields?preset=annulus_domain) · [3D Polyhedra](https://shizuo-kaji.github.io/HyperPlaneArrangementSAGE/#fields3d) |
 
 To preview the [static site](docs/index.html) from the repository root run
 
@@ -225,7 +225,7 @@ Open [the local app](http://127.0.0.1:8000/). No build step is required. The [Pa
 The browser math checks use the built-in Node.js test runner and require no package installation.
 
 ```bash
-node --test tests/web_examples.mjs
+node --test tests/web_examples.mjs tests/web_ui_smoke.mjs
 ```
 
 ## Tests

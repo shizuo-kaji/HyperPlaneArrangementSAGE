@@ -4,6 +4,7 @@ import { Frac } from './rational.js';
 import { cloneLine } from './planar.js';
 import { clonePoint, makePoint, resolveConstruction } from './construction.js';
 import { getPresetById, instantiatePresetLines } from './presets.js';
+import { prefersReducedMotion } from './ui.js';
 
 const MAX_UNDO = 80;
 export const DEFAULT_SEED_3D = 2026;
@@ -30,6 +31,7 @@ function serializeSnapshot(snap) {
     selectedLineId: snap.selectedLineId,
     selectedPointId: snap.selectedPointId,
     selectedChamberCentroids: snap.selectedChamberCentroids.map(([x, y]) => [Number(x.toFixed(6)), Number(y.toFixed(6))]),
+    selectedChamberSigs: (snap.selectedChamberSigs || []).map((sig) => (sig || []).map(([id, sgn]) => [id, sgn])),
     userClearedDomain: Boolean(snap.userClearedDomain),
     velPins: snap.velPins.map((p) => [p.id, Number(p.x.toFixed(6)), Number(p.y.toFixed(6)), Number(p.u.toFixed(6)), Number(p.v.toFixed(6))]),
     vortexPins: snap.vortexPins.map((p) => [p.id, Number(p.x.toFixed(6)), Number(p.y.toFixed(6)), Number(p.omega.toFixed(6))]),
@@ -53,10 +55,16 @@ function cloneSnapshot(state) {
     selectedLineId: state.selectedLineId,
     selectedPointId: state.selectedPointId,
     selectedChamberCentroids: state.selectedChamberCentroids.map(([x, y]) => [x, y]),
+    selectedChamberSigs: (state.selectedChamberSigs || []).map((sig) => (sig || []).map(([id, sgn]) => [id, sgn])),
     userClearedDomain: Boolean(state.userClearedDomain),
     velPins: state.velPins.map(clonePin),
     vortexPins: state.vortexPins.map(clonePin),
-    fieldSettings: { ...state.fieldSettings },
+    fieldSettings: {
+      degree: state.fieldSettings.degree,
+      smoothness: state.fieldSettings.smoothness,
+      tangential: state.fieldSettings.tangential,
+      divFree: state.fieldSettings.divFree,
+    },
     showZieglerConic: Boolean(state.showZieglerConic),
     nextLineId: state.nextLineId,
     nextPointId: state.nextPointId,
@@ -76,12 +84,16 @@ function restoreSnapshot(state, snap) {
   state.selectedLineId = snap.selectedLineId;
   state.selectedPointId = snap.selectedPointId;
   state.selectedChamberCentroids = snap.selectedChamberCentroids.map(([x, y]) => [x, y]);
+  state.selectedChamberSigs = (snap.selectedChamberSigs || []).map((sig) => (sig || []).map(([id, sgn]) => [id, sgn]));
   state.userClearedDomain = Boolean(snap.userClearedDomain);
   state.velPins = snap.velPins.map(clonePin);
   state.vortexPins = snap.vortexPins.map(clonePin);
   state.fieldSettings = {
     ...state.fieldSettings,
-    ...snap.fieldSettings,
+    degree: snap.fieldSettings.degree,
+    smoothness: snap.fieldSettings.smoothness,
+    tangential: snap.fieldSettings.tangential,
+    divFree: snap.fieldSettings.divFree,
   };
   state.showZieglerConic = Boolean(snap.showZieglerConic);
   state.nextLineId = Math.max(state.nextLineId, snap.nextLineId);
@@ -182,6 +194,7 @@ export function createStore(initialPresetId = 'braid_a3') {
     pinnedFlatId: null,
     showZieglerConic: Boolean(preset.showZieglerConic),
     selectedChamberCentroids: (preset.domainCentroids || []).map(([x, y]) => [x, y]),
+    selectedChamberSigs: [],
     userClearedDomain: false,
     velPins,
     vortexPins,
@@ -197,10 +210,13 @@ export function createStore(initialPresetId = 'braid_a3') {
       showPivGrid: true,
       showParticles: true,
       showParcel: true,
-      playing: true,
+      playing: !prefersReducedMotion(),
       parcelCenter: null,
       kernelMode: 0,
       kernelAmp: 0,
+      freeWeights: [0, 0, 0],
+      isolateNullMode: false,
+      showPinInspector: true,
     },
     field3d: {
       polyId: 'octahedron',
@@ -276,6 +292,8 @@ export function createStore(initialPresetId = 'braid_a3') {
     redoStack.push(cur);
     restoreSnapshot(state, prev);
     state.fieldSettings.kernelAmp = 0;
+    state.fieldSettings.freeWeights = [0, 0, 0];
+    state.fieldSettings.isolateNullMode = false;
     return true;
   }
 
@@ -286,6 +304,8 @@ export function createStore(initialPresetId = 'braid_a3') {
     undoStack.push(cur);
     restoreSnapshot(state, next);
     state.fieldSettings.kernelAmp = 0;
+    state.fieldSettings.freeWeights = [0, 0, 0];
+    state.fieldSettings.isolateNullMode = false;
     return true;
   }
 
@@ -306,6 +326,7 @@ export function createStore(initialPresetId = 'braid_a3') {
       s.hoveredObject = null;
       s.showZieglerConic = Boolean(p.showZieglerConic);
       s.selectedChamberCentroids = (p.domainCentroids || []).map(([x, y]) => [x, y]);
+      s.selectedChamberSigs = [];
       s.userClearedDomain = false;
       s.velPins = (p.velPins || []).map((pin) => ({ id: s.nextPinId++, ...pin }));
       s.vortexPins = (p.vortexPins || []).map((pin) => ({ id: s.nextPinId++, ...pin }));
@@ -319,6 +340,9 @@ export function createStore(initialPresetId = 'braid_a3') {
         parcelCenter: null,
         kernelMode: 0,
         kernelAmp: 0,
+        freeWeights: [0, 0, 0],
+        isolateNullMode: false,
+        showPinInspector: s.fieldSettings?.showPinInspector ?? true,
       };
       s.hoverFlatId = null;
       s.pinnedFlatId = null;

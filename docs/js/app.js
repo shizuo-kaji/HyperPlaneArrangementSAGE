@@ -31,21 +31,28 @@ import {
   nextLineLabel,
   nextPointLabel,
   parseAlgebraInput,
+  parseEquationWithMultiplicity,
   parseLinearEquation,
   resolveConstruction,
   toSuperscript,
 } from './construction.js';
 import {
   FEATURED_PRESETS_BY_MODE,
+  MODE_PRESET_IDS,
   PRESETS,
   PRESET_CATEGORIES,
   buildPresetThumbSVG,
   getPresetById,
+  getPresetGuide,
+  getPresetGuideAction,
+  getPresetGuideMore,
+  hasPresetId,
 } from './presets.js';
 import {
   autoSelectDegreeLoo,
   buildComplexFromPolys,
   buildFieldSpace2D,
+  clampPointToComplex,
   findCellsContaining,
   solveFieldFit2D,
 } from './field_fit.js';
@@ -102,19 +109,40 @@ const TOOL_HINTS = {
 function parseInitialHash() {
   const [rawName, rawQuery] = location.hash.slice(1).split('?');
   const query = new URLSearchParams(rawQuery);
-  let mode = 'arrangements';
+  let mode = 'fields';
   let fieldDim = '2d';
-  if (rawName === 'chambers') mode = 'chambers';
+  if (rawName === 'arrangements') mode = 'arrangements';
+  else if (rawName === 'chambers') mode = 'chambers';
   else if (rawName === 'fields3d' || rawName === 'recon3d') { mode = 'fields'; fieldDim = '3d'; }
-  else if (rawName === 'fields' || rawName === 'recon2d') mode = 'fields';
-  const presetId = query.get('preset') || (mode === 'chambers' ? 'b2_2222' : mode === 'fields' ? 'l_shape_domain' : 'braid_a3');
-  return { mode, fieldDim, presetId };
+  else if (rawName === 'fields' || rawName === 'recon2d' || rawName === '') mode = 'fields';
+  let presetId = query.get('preset') || '';
+  let unknownPreset = null;
+  if (presetId && !hasPresetId(presetId)) {
+    unknownPreset = presetId;
+    presetId = '';
+  }
+  if (!presetId) {
+    presetId = mode === 'chambers' ? 'b2_2222' : mode === 'fields' ? 'pentagon_domain' : 'braid_a3';
+  }
+  const polyId = query.get('poly');
+  return { mode, fieldDim, presetId, polyId, unknownPreset };
 }
+
+const MODE_QUESTIONS = {
+  arrangements: 'What is tangent?',
+  chambers: 'How many regions?',
+  fields: 'What flow fits?',
+};
 
 const initial = parseInitialHash();
 const store = createStore(initial.presetId);
 store.state.mode = initial.mode;
 store.state.fieldDim = initial.fieldDim;
+if (initial.polyId) {
+  const poly = getPolyhedron3D(initial.polyId);
+  store.state.field3d.polyId = poly.id;
+  store.state.field3d.degree = poly.defaultDegree;
+}
 if (initial.mode === 'chambers' || initial.mode === 'fields') {
   store.state.showConingPanel = false;
 }
@@ -127,6 +155,7 @@ let ctxData = {
   saito: null,
   adr: null,
   selectedChamberIndices: [],
+  lostChamberCount: 0,
   complex: null,
   fieldFit: null,
   uncFit: null,
@@ -138,22 +167,75 @@ let ctxData = {
 
 let particleFrame = 0;
 let lastParticleTick = 0;
-let presetCatalogOpen = false;
-let presetCatalogCat = 'all';
+let lastStatsTick = 0;
+let presetCatalogKind = null; // null | '2d' | '3d'
+let presetCatalogCat = 'recommended';
+let viewMenuOpen = false;
+let guideMoreOpen = false;
+let explicitPlayOverride = false;
+let presetNoticeText = initial.unknownPreset
+  ? `Unknown preset "${initial.unknownPreset}" — opened ${getPresetById(initial.presetId).label}.`
+  : '';
 
-function matchSelectedChamberIndices(analysis, centroids) {
+function syncUrl() {
+  const s = store.state;
+  const hash = s.mode === 'fields' && s.fieldDim === '3d'
+    ? `#fields3d?poly=${encodeURIComponent(s.field3d.polyId)}&preset=${encodeURIComponent(s.presetId)}`
+    : `#${s.mode}?preset=${encodeURIComponent(s.presetId)}`;
+  if (typeof history !== 'undefined' && history.replaceState) {
+    history.replaceState(null, '', hash);
+  }
+}
+
+function chamberSignature(ch, lines) {
+  const [cx, cy] = ch.centroid;
+  const sig = [];
+  for (const l of lines) {
+    if (!isLineActive(l)) continue;
+    const v = l.a * cx + l.b * cy - l.c.toFloat();
+    sig.push([l.id, v > 1e-7 ? 1 : v < -1e-7 ? -1 : 0]);
+  }
+  return sig;
+}
+
+function matchSelectedChamberIndices(analysis, centroids, sigs = []) {
   const chosen = [];
   const used = new Set();
-  for (const [cx, cy] of centroids) {
-    let bestIdx = -1, bestD = Infinity;
-    analysis.chambers.forEach((ch, idx) => {
-      if (!ch.bounded || used.has(idx)) return;
-      const d = Math.hypot(ch.centroid[0] - cx, ch.centroid[1] - cy);
-      if (d < bestD) { bestD = d; bestIdx = idx; }
-    });
-    if (bestIdx >= 0 && bestD < 0.75) { used.add(bestIdx); chosen.push(bestIdx); }
+  let lost = 0;
+  const count = Math.max(centroids.length, sigs.length);
+  for (let i = 0; i < count; i++) {
+    let matched = -1;
+    const sig = sigs[i];
+    if (Array.isArray(sig) && sig.length > 0) {
+      const idx = analysis.chambers.findIndex((ch, ci) => {
+        if (!ch.bounded || used.has(ci)) return false;
+        const cSig = chamberSignature(ch, store.state.lines);
+        if (cSig.length !== sig.length) return false;
+        for (let j = 0; j < sig.length; j++) {
+          if (cSig[j][0] !== sig[j][0] || cSig[j][1] !== sig[j][1]) return false;
+        }
+        return true;
+      });
+      if (idx >= 0) matched = idx;
+    }
+    if (matched < 0 && i < centroids.length) {
+      const [cx, cy] = centroids[i];
+      let bestIdx = -1, bestD = Infinity;
+      analysis.chambers.forEach((ch, idx) => {
+        if (!ch.bounded || used.has(idx)) return;
+        const d = Math.hypot(ch.centroid[0] - cx, ch.centroid[1] - cy);
+        if (d < bestD) { bestD = d; bestIdx = idx; }
+      });
+      if (bestIdx >= 0 && bestD < 0.75) matched = bestIdx;
+    }
+    if (matched >= 0) {
+      used.add(matched);
+      chosen.push(matched);
+    } else {
+      lost++;
+    }
   }
-  return chosen;
+  return { indices: chosen, lost };
 }
 
 function recomputeAlgebra() {
@@ -178,8 +260,13 @@ function recomputeAlgebra() {
 function recomputeFields() {
   const s = store.state;
   const analysis = ctxData.analysis;
-  const indices = matchSelectedChamberIndices(analysis, s.selectedChamberCentroids);
+  const { indices, lost } = matchSelectedChamberIndices(analysis, s.selectedChamberCentroids, s.selectedChamberSigs);
   ctxData.selectedChamberIndices = indices;
+  ctxData.lostChamberCount = lost;
+  if (indices.length > 0 && !(s.selectedChamberSigs?.length)) {
+    s.selectedChamberCentroids = indices.map((i) => analysis.chambers[i].centroid.slice());
+    s.selectedChamberSigs = indices.map((i) => chamberSignature(analysis.chambers[i], s.lines));
+  }
   const complex = buildComplexFromPolys(indices.map((i) => analysis.chambers[i].poly));
   ctxData.complex = complex;
 
@@ -195,7 +282,12 @@ function recomputeFields() {
     tangential: fs.tangential, divFree: fs.divFree, smoothness: fs.smoothness,
   });
   ctxData.fieldFit = solveFieldFit2D(complex, space, {
-    velPins: s.velPins, vortexPins: s.vortexPins, kernelMode: fs.kernelMode, kernelAmp: fs.kernelAmp,
+    velPins: s.velPins,
+    vortexPins: s.vortexPins,
+    kernelMode: fs.kernelMode,
+    kernelAmp: fs.kernelAmp,
+    freeWeights: fs.freeWeights,
+    isolateNullMode: fs.isolateNullMode,
   });
 
   if (fs.compareUnconstrained && (fs.tangential || fs.divFree)) {
@@ -203,7 +295,11 @@ function recomputeFields() {
       tangential: false, divFree: false, smoothness: fs.smoothness,
     });
     ctxData.uncFit = solveFieldFit2D(complex, uncSpace, {
-      velPins: s.velPins, vortexPins: s.vortexPins, kernelMode: 0, kernelAmp: 0,
+      velPins: s.velPins,
+      vortexPins: s.vortexPins,
+      kernelMode: 0,
+      kernelAmp: 0,
+      computeNullModes: false,
     });
   } else {
     ctxData.uncFit = null;
@@ -244,6 +340,13 @@ function recompute({ deferAlgebra = false, fit = false } = {}) {
   resolveConstruction(s.points, s.lines);
   ctxData.analysis = analyzeArrangement2D(s.lines, { coned: s.coned, infMultiplicity: s.infMultiplicity });
   s.reachedChamberCounts.add(ctxData.analysis.chamberCount);
+  if (s.selectedChamberCentroids.length > 0 && !(s.selectedChamberSigs?.length)) {
+    const { indices } = matchSelectedChamberIndices(ctxData.analysis, s.selectedChamberCentroids, s.selectedChamberSigs);
+    if (indices.length > 0) {
+      s.selectedChamberCentroids = indices.map((i) => ctxData.analysis.chambers[i].centroid.slice());
+      s.selectedChamberSigs = indices.map((i) => chamberSignature(ctxData.analysis.chambers[i], s.lines));
+    }
+  }
 
   if (s.mode === 'arrangements' && !deferAlgebra) recomputeAlgebra();
   if (s.mode === 'fields' && s.fieldDim === '2d') {
@@ -305,33 +408,25 @@ document.getElementById('inline-editor-form').addEventListener('submit', (e) => 
   const val = inlineInputEl.value.trim();
   const tgt = inlineEditTarget;
   if (tgt.type === 'line') {
-    let eqStr = val;
-    let parsedMult = Math.max(1, Math.min(9, Math.trunc(Number(inlineMultEl.value) || 1)));
-    const bracketM = /\s*\[\s*m\s*=\s*(\d+)\s*\]\s*$/i.exec(eqStr);
-    const powM = /\s*\^\s*(\d+)\s*$/.exec(eqStr);
-    if (bracketM) {
-      const m = Number(bracketM[1]);
-      if (m >= 1 && m <= 9) parsedMult = m;
-      eqStr = eqStr.slice(0, bracketM.index).trim();
-    } else if (powM) {
-      const m = Number(powM[1]);
-      if (m >= 1 && m <= 9) parsedMult = m;
-      eqStr = eqStr.slice(0, powM.index).trim();
-    }
-    const parsed = parseLinearEquation(eqStr);
-    if (parsed) {
-      store.commit((s) => {
-        const ln = s.lines.find((l) => l.id === tgt.id);
-        if (ln) {
-          ln.a = parsed.a; ln.b = parsed.b; ln.c = parsed.c;
-          ln.multiplicity = parsedMult;
+    const eqRes = parseEquationWithMultiplicity(val);
+    if (!eqRes.ok) return;
+    const parsed = eqRes.line;
+    const fallbackMult = Math.max(1, Math.min(9, Math.trunc(Number(inlineMultEl.value) || 1)));
+    const parsedMult = eqRes.multiplicity !== null ? eqRes.multiplicity : fallbackMult;
+    store.commit((s) => {
+      const ln = s.lines.find((l) => l.id === tgt.id);
+      if (ln) {
+        const sameEq = ln.a === parsed.a && ln.b === parsed.b && ln.c.eq(parsed.c);
+        ln.a = parsed.a; ln.b = parsed.b; ln.c = parsed.c;
+        ln.multiplicity = parsedMult;
+        if (!sameEq) {
           ln.kind = 'eq'; ln.p1Id = null; ln.p2Id = null; ln.pointId = null; ln.refLineId = null;
-          ln.defined = true; ln.active = true;
         }
-      });
-      hideInlineEditor();
-      recompute();
-    }
+        ln.defined = true; ln.active = true;
+      }
+    });
+    hideInlineEditor();
+    recompute();
   } else if (tgt.type === 'point') {
     const ptObj = store.state.points.find((p) => p.id === tgt.id);
     if (ptObj) {
@@ -497,6 +592,7 @@ function showContextMenu(info) {
     if (it.custom) { ctxMenuEl.appendChild(it.custom); continue; }
     const b = document.createElement('button');
     b.type = 'button';
+    b.setAttribute('role', 'menuitem');
     b.textContent = it.label;
     if (it.cls) b.className = it.cls;
     b.addEventListener('click', () => { hideContextMenu(); it.fn(); });
@@ -505,7 +601,18 @@ function showContextMenu(info) {
   ctxMenuEl.hidden = false;
   ctxMenuEl.style.left = `${Math.max(8, Math.min(window.innerWidth - 210, info.clientX))}px`;
   ctxMenuEl.style.top = `${Math.max(8, Math.min(window.innerHeight - ctxMenuEl.offsetHeight - 8, info.clientY))}px`;
+  ctxMenuEl.querySelector('button[role="menuitem"]')?.focus?.();
 }
+
+ctxMenuEl.addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+  const btns = [...ctxMenuEl.querySelectorAll('button[role="menuitem"]')];
+  if (!btns.length) return;
+  e.preventDefault();
+  const idx = Math.max(0, btns.indexOf(document.activeElement));
+  const next = btns[(idx + (e.key === 'ArrowDown' ? 1 : -1) + btns.length) % btns.length];
+  next.focus();
+});
 
 document.addEventListener('pointerdown', (e) => {
   if (!ctxMenuEl.hidden && !ctxMenuEl.contains(e.target)) hideContextMenu();
@@ -522,25 +629,63 @@ const coningView = createConingView(coneCanvas, {
   getContext: () => ctxData,
 });
 
-function toggleChamberByIndex(chIdx) {
+function resetFreeModes(fs) {
+  fs.freeWeights = [0, 0, 0];
+  fs.isolateNullMode = false;
+  fs.kernelAmp = 0;
+}
+
+function setInputValIfUnfocused(el, str) {
+  if (el && document.activeElement !== el) el.value = str;
+}
+
+function syncSelectionFromIndices(s, indices) {
+  s.selectedChamberCentroids = indices.map((i) => ctxData.analysis.chambers[i].centroid.slice());
+  s.selectedChamberSigs = indices.map((i) => chamberSignature(ctxData.analysis.chambers[i], s.lines));
+  s.userClearedDomain = indices.length === 0;
+  resetFreeModes(s.fieldSettings);
+}
+
+function setChamberSelectedByIndex(chIdx, shouldSelect, { deferCommit = false } = {}) {
   const ch = ctxData.analysis.chambers[chIdx];
   if (!ch || !ch.bounded) return;
   const matched = ctxData.selectedChamberIndices || [];
-  store.commit((s) => {
-    const pos = matched.indexOf(chIdx);
-    if (pos >= 0) {
-      s.selectedChamberCentroids = matched.filter((i) => i !== chIdx).map((i) => ctxData.analysis.chambers[i].centroid.slice());
-    } else {
-      s.selectedChamberCentroids = [...matched, chIdx].map((i) => ctxData.analysis.chambers[i].centroid.slice());
-    }
-    s.userClearedDomain = s.selectedChamberCentroids.length === 0;
-    s.fieldSettings.kernelAmp = 0;
-  });
-  recompute();
+  const has = matched.includes(chIdx);
+  if (Boolean(shouldSelect) === has) return;
+  const next = shouldSelect ? [...matched, chIdx] : matched.filter((i) => i !== chIdx);
+  if (deferCommit) {
+    syncSelectionFromIndices(store.state, next);
+    recompute();
+  } else {
+    store.commit((s) => syncSelectionFromIndices(s, next));
+    recompute();
+  }
+}
+
+function toggleChamberByIndex(chIdx) {
+  const has = (ctxData.selectedChamberIndices || []).includes(chIdx);
+  setChamberSelectedByIndex(chIdx, !has, { deferCommit: false });
+}
+
+function renderColorbar(scale) {
+  const wrap = document.getElementById('fld-colorbar-wrap');
+  if (!wrap) return;
+  const show = store.state.mode === 'fields' && store.state.fieldDim === '2d' && Boolean(ctxData.fieldFit) && scale?.layer && scale.layer !== 'none';
+  wrap.hidden = !show;
+  if (!show) return;
+  const labelMap = { vorticity: 'Vorticity ω', speed: 'Speed |ξ|', divergence: '|∇·ξ|' };
+  document.getElementById('fld-cb-label').textContent = labelMap[scale.layer] || scale.layer;
+  const bar = document.getElementById('fld-cb-bar');
+  bar.classList.toggle('diverging', Boolean(scale.symmetric));
+  bar.classList.toggle('sequential', !scale.symmetric);
+  document.getElementById('fld-cb-min').textContent = scale.symmetric ? `−${scale.vmax.toFixed(1)}` : '0';
+  document.getElementById('fld-cb-max').textContent = scale.symmetric ? `+${scale.vmax.toFixed(1)}` : scale.vmax.toFixed(2);
+  document.getElementById('fld-cb-clip').hidden = !scale.clipped;
 }
 
 const stage = createCanvasStage(mainCanvas, store, {
   baseCanvas: document.getElementById('fld-base-canvas'),
+  areaChartCanvas: document.getElementById('fld-area-chart'),
   getContext: () => ctxData,
   onLiveChange: (opts = {}) => recompute({ deferAlgebra: Boolean(opts.deferAlgebra) }),
   onCommitChange: () => {
@@ -558,10 +703,19 @@ const stage = createCanvasStage(mainCanvas, store, {
   onHoverChange: () => syncAlgebraHoverClasses(),
   onContextMenu: showContextMenu,
   onDoubleClickEdit: openInlineEditor,
-  onProbeChange: (text) => { probePill.textContent = text; },
-  onToggleChamber: (chIdx) => {
-    toggleChamberByIndex(chIdx);
+  onInspectPin: (pinRef) => {
+    store.state.selectedPin = pinRef;
+    store.state.fieldSettings.showPinInspector = true;
+    renderToolbar();
+    renderFieldsPanels();
+    stage.draw();
+    const inp = document.getElementById(pinRef.kind === 'vel' ? 'pin-insp-u' : 'pin-insp-omega');
+    if (inp) { inp.focus(); inp.select(); }
   },
+  onProbeChange: (text) => { probePill.textContent = text; },
+  onHeatmapScaleChange: renderColorbar,
+  onToggleChamber: (chIdx) => toggleChamberByIndex(chIdx),
+  onSetChamberSelected: setChamberSelectedByIndex,
 });
 
 function syncAlgebraHoverClasses() {
@@ -587,7 +741,8 @@ const field3dView = createField3DView(
 
 function syncParticleLoop() {
   cancelAnimationFrame(particleFrame);
-  if (store.state.mode !== 'fields' || !store.state.fieldSettings.playing || prefersReducedMotion()) return;
+  if (store.state.mode !== 'fields' || !store.state.fieldSettings.playing) return;
+  if (prefersReducedMotion() && !explicitPlayOverride) return;
   const fs = store.state.fieldSettings;
   const f3 = store.state.field3d;
   if (store.state.fieldDim === '2d' && !fs.showParticles && !fs.showParcel) return;
@@ -602,7 +757,10 @@ function syncParticleLoop() {
       } else {
         stage.stepParticles();
         stage.draw();
-        renderFieldsStatsOnly();
+        if (now - lastStatsTick >= 220) {
+          lastStatsTick = now;
+          updateFieldsLiveTelemetry();
+        }
       }
     }
     particleFrame = requestAnimationFrame(tick);
@@ -613,11 +771,12 @@ function syncParticleLoop() {
 // --- Rendering Helpers ---
 
 function select2DPreset(presetId) {
-  togglePresetCatalog(false);
+  togglePresetCatalog(null);
+  presetNoticeText = '';
+  guideMoreOpen = false;
+  if (store.state.mode === 'fields') store.state.fieldDim = '2d';
   store.loadPreset(presetId, { recordUndo: true, preserveMode: true });
-  const s = store.state;
-  const hashName = s.mode === 'fields' && s.fieldDim === '3d' ? 'fields3d' : s.mode;
-  history.replaceState(null, '', `#${hashName}?preset=${encodeURIComponent(s.presetId)}`);
+  syncUrl();
   document.getElementById('free-hits').innerHTML = '';
   document.getElementById('algebra-input-msg').textContent = '';
   recompute({ fit: true });
@@ -626,12 +785,24 @@ function select2DPreset(presetId) {
 
 function select3DPoly(polyId) {
   const poly = getPolyhedron3D(polyId);
-  togglePresetCatalog(false);
+  togglePresetCatalog(null);
+  presetNoticeText = '';
+  guideMoreOpen = false;
+  store.state.mode = 'fields';
+  store.state.fieldDim = '3d';
   store.state.field3d.polyId = poly.id;
   store.state.field3d.degree = poly.defaultDegree;
-  recomputeFields3D();
+  syncUrl();
   renderPresetsUI();
+  renderToolbar();
+  recomputeFields3D();
   syncParticleLoop();
+}
+
+function getSteppableIdsForMode() {
+  const s = store.state;
+  const list = MODE_PRESET_IDS[s.mode] || PRESETS.map((p) => p.id);
+  return list.includes(s.presetId) ? list : [...list, s.presetId];
 }
 
 function stepPreset(delta) {
@@ -642,24 +813,40 @@ function stepPreset(delta) {
     const next = POLYHEDRA_3D[(idx + delta + POLYHEDRA_3D.length) % POLYHEDRA_3D.length];
     select3DPoly(next.id);
   } else {
-    const idx = Math.max(0, PRESETS.findIndex((p) => p.id === s.presetId));
-    const next = PRESETS[(idx + delta + PRESETS.length) % PRESETS.length];
-    select2DPreset(next.id);
+    const ids = getSteppableIdsForMode();
+    const idx = Math.max(0, ids.indexOf(s.presetId));
+    const nextId = ids[(idx + delta + ids.length) % ids.length];
+    select2DPreset(nextId);
   }
 }
 
-function togglePresetCatalog(open = !presetCatalogOpen) {
-  presetCatalogOpen = Boolean(open);
+function toggleViewMenu(open = !viewMenuOpen) {
+  viewMenuOpen = Boolean(open);
+  const menu = document.getElementById('tb-view-menu');
+  const btn = document.getElementById('tb-view-btn');
+  if (menu) menu.hidden = !viewMenuOpen;
+  if (btn) btn.setAttribute('aria-expanded', String(viewMenuOpen));
+}
+
+function togglePresetCatalog(kind = null) {
+  if (kind === false || kind === null || presetCatalogKind === kind) {
+    presetCatalogKind = null;
+  } else {
+    presetCatalogKind = kind;
+    toggleViewMenu(false);
+  }
   const drawer = document.getElementById('preset-catalog');
-  const btn = document.getElementById('btn-browse-presets');
-  if (drawer) drawer.hidden = !presetCatalogOpen;
-  if (btn) btn.setAttribute('aria-expanded', String(presetCatalogOpen));
-  if (presetCatalogOpen) renderPresetCatalog();
+  const btn2d = document.getElementById('btn-browse-2d');
+  const btn3d = document.getElementById('btn-browse-3d');
+  if (drawer) drawer.hidden = presetCatalogKind === null;
+  if (btn2d) btn2d.setAttribute('aria-expanded', String(presetCatalogKind === '2d'));
+  if (btn3d) btn3d.setAttribute('aria-expanded', String(presetCatalogKind === '3d'));
+  if (presetCatalogKind !== null) renderPresetCatalog();
 }
 
 function renderPresetCatalog() {
   const s = store.state;
-  const is3d = s.mode === 'fields' && s.fieldDim === '3d';
+  const show3d = presetCatalogKind === '3d';
   const drawer = document.getElementById('preset-catalog');
   drawer.innerHTML = '';
 
@@ -668,12 +855,21 @@ function renderPresetCatalog() {
   const filters = document.createElement('div');
   filters.className = 'catalog-filters';
 
-  if (is3d) {
+  const recIds = MODE_PRESET_IDS[s.mode] || FEATURED_PRESETS_BY_MODE.arrangements;
+
+  if (show3d) {
     const title = document.createElement('strong');
     title.style.fontSize = '0.84rem';
-    title.textContent = `3D Polyhedral Benchmarks (${POLYHEDRA_3D.length})`;
+    title.textContent = `3D Polyhedra (${POLYHEDRA_3D.length})`;
     filters.appendChild(title);
   } else {
+    const recBtn = document.createElement('button');
+    recBtn.type = 'button';
+    recBtn.className = `preset-btn${presetCatalogCat === 'recommended' ? ' active' : ''}`;
+    recBtn.textContent = `★ Recommended (${recIds.length})`;
+    recBtn.addEventListener('click', () => { presetCatalogCat = 'recommended'; renderPresetCatalog(); });
+    filters.appendChild(recBtn);
+
     const allBtn = document.createElement('button');
     allBtn.type = 'button';
     allBtn.className = `preset-btn${presetCatalogCat === 'all' ? ' active' : ''}`;
@@ -691,22 +887,42 @@ function renderPresetCatalog() {
     }
   }
 
+  const headRight = document.createElement('div');
+  headRight.className = 'head-actions';
+  if (!show3d && s.mode === 'fields' && s.fieldDim === '3d') {
+    const curP = getPresetById(s.presetId);
+    const resumeBtn = document.createElement('button');
+    resumeBtn.type = 'button';
+    resumeBtn.className = 'btn secondary small';
+    resumeBtn.textContent = `Resume current 2D (${curP.shortLabel || curP.label}) →`;
+    resumeBtn.addEventListener('click', () => {
+      togglePresetCatalog(null);
+      s.fieldDim = '2d';
+      syncUrl();
+      recompute({ fit: true });
+      syncParticleLoop();
+    });
+    headRight.appendChild(resumeBtn);
+  }
   const closeBtn = document.createElement('button');
   closeBtn.type = 'button';
   closeBtn.className = 'btn ghost small';
   closeBtn.textContent = 'Close ✕';
-  closeBtn.addEventListener('click', () => togglePresetCatalog(false));
-  head.append(filters, closeBtn);
+  closeBtn.addEventListener('click', () => togglePresetCatalog(null));
+  headRight.appendChild(closeBtn);
+  head.append(filters, headRight);
   drawer.appendChild(head);
 
-  if (is3d) {
+  if (show3d) {
     const grid = document.createElement('div');
     grid.className = 'catalog-grid';
     grid.style.marginTop = '10px';
+    const is3dActive = s.mode === 'fields' && s.fieldDim === '3d';
     for (const poly of POLYHEDRA_3D) {
       const card = document.createElement('button');
       card.type = 'button';
-      card.className = `catalog-card${s.field3d.polyId === poly.id ? ' active' : ''}`;
+      card.className = `catalog-card${is3dActive && s.field3d.polyId === poly.id ? ' active' : ''}`;
+      card.setAttribute('data-tip', poly.guide || poly.tip);
       card.innerHTML = `
         <span class="catalog-thumb">${buildPolyhedronThumbSVG(poly)}</span>
         <span class="catalog-card-body">
@@ -721,22 +937,37 @@ function renderPresetCatalog() {
       grid.appendChild(card);
     }
     drawer.appendChild(grid);
+    return;
+  }
 
-    const footer = document.createElement('div');
-    footer.className = 'catalog-footer';
-    const sw = document.createElement('button');
-    sw.type = 'button';
-    sw.className = 'btn secondary small';
-    sw.textContent = `Switch to 2D Planar Σ (${PRESETS.length} line & domain presets) →`;
-    sw.addEventListener('click', () => {
-      togglePresetCatalog(false);
-      s.fieldDim = '2d';
-      history.replaceState(null, '', `#fields?preset=${s.presetId}`);
-      recompute({ fit: true });
-      syncParticleLoop();
-    });
-    footer.appendChild(sw);
-    drawer.appendChild(footer);
+  const is2dActive = !(s.mode === 'fields' && s.fieldDim === '3d');
+  const buildCard = (p) => {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = `catalog-card${is2dActive && s.presetId === p.id ? ' active' : ''}`;
+    card.setAttribute('data-tip', getPresetGuide(p, s.mode));
+    card.innerHTML = `
+      <span class="catalog-thumb">${buildPresetThumbSVG(p)}</span>
+      <span class="catalog-card-body">
+        <span class="catalog-card-head">
+          <span class="catalog-card-title">${p.label}</span>
+          <span class="catalog-card-badge">${p.badge}</span>
+        </span>
+        <span class="catalog-card-tip">${p.tip}</span>
+      </span>
+    `;
+    card.addEventListener('click', () => select2DPreset(p.id));
+    return card;
+  };
+
+  if (presetCatalogCat === 'recommended') {
+    const grid = document.createElement('div');
+    grid.className = 'catalog-grid';
+    grid.style.marginTop = '10px';
+    for (const id of recIds) {
+      grid.appendChild(buildCard(getPresetById(id)));
+    }
+    drawer.appendChild(grid);
     return;
   }
 
@@ -751,103 +982,168 @@ function renderPresetCatalog() {
 
     const grid = document.createElement('div');
     grid.className = 'catalog-grid';
-    for (const p of items) {
-      const card = document.createElement('button');
-      card.type = 'button';
-      card.className = `catalog-card${s.presetId === p.id ? ' active' : ''}`;
-      card.innerHTML = `
-        <span class="catalog-thumb">${buildPresetThumbSVG(p)}</span>
-        <span class="catalog-card-body">
-          <span class="catalog-card-head">
-            <span class="catalog-card-title">${p.label}</span>
-            <span class="catalog-card-badge">${p.badge}</span>
-          </span>
-          <span class="catalog-card-tip">${p.tip}</span>
-        </span>
-      `;
-      card.addEventListener('click', () => select2DPreset(p.id));
-      grid.appendChild(card);
-    }
+    for (const p of items) grid.appendChild(buildCard(p));
     drawer.appendChild(grid);
+  }
+}
+
+function isZieglerP6OnConic() {
+  const p6 = store.state.points.find((p) => p.label === 'P₆');
+  if (!p6) return false;
+  return p6.x.num === 3n && p6.x.den === 4n && p6.y.num === -1n && p6.y.den === 4n;
+}
+
+function runGuideAction(actionId) {
+  const s = store.state;
+  if (actionId === 'toggle-ziegler-conic-pt') {
+    const onConic = isZieglerP6OnConic();
+    store.commit((st) => {
+      const p6 = st.points.find((p) => p.label === 'P₆');
+      if (!p6) return;
+      if (onConic) {
+        p6.x = new Frac(5n, 4n);
+        p6.y = new Frac(-3n, 4n);
+      } else {
+        p6.x = new Frac(3n, 4n);
+        p6.y = new Frac(-1n, 4n);
+      }
+    });
+    recompute();
+  } else if (actionId === 'compare-shi-ish') {
+    s.showConingPanel = true;
+    s.coningSubmode = 'shi-ish';
+    renderToolbar();
+    coningView.draw();
+  } else if (actionId === 'open-cone-3d') {
+    s.showConingPanel = true;
+    s.coningSubmode = '3d';
+    renderToolbar();
+    coningView.draw();
+  } else if (actionId === 'open-cone-rp2') {
+    s.showConingPanel = true;
+    s.coningSubmode = 'rp2';
+    renderToolbar();
+    coningView.draw();
+  } else if (actionId === 'toggle-hide-line') {
+    const id = s.selectedLineId;
+    if (id !== null) {
+      store.commit((st) => { const l = st.lines.find((x) => x.id === id); if (l) l.active = !l.active; });
+      recompute();
+    }
+  } else if (actionId === 'find-free-add') {
+    document.getElementById('btn-find-free')?.click();
+  } else if (actionId === 'reset-mult') {
+    document.getElementById('btn-reset-m1')?.click();
+  } else if (actionId === 'separate-lines') {
+    document.getElementById('ch-separate-btn')?.click();
+  } else if (actionId === 'reduce-lines') {
+    document.getElementById('ch-reduce-btn')?.click();
+  } else if (actionId === 'toggle-c-minus1') {
+    const pDef = getPresetById(s.presetId).fieldSettings?.smoothness ?? 1;
+    const target = s.fieldSettings.smoothness < 0 ? pDef : -1;
+    store.commit((st) => { st.fieldSettings.smoothness = target; resetFreeModes(st.fieldSettings); });
+    stage.flashSeams();
+    recompute();
+  } else if (actionId === 'isolate-free-mode') {
+    document.getElementById('fld-advanced-fold').open = true;
+    s.fieldSettings.isolateNullMode = !s.fieldSettings.isolateNullMode;
+    recomputeFields();
+    stage.invalidateHeatmap();
+    stage.resetParticles(ctxData.complex);
+    renderToolbar();
+    renderPresetsUI();
+    renderFieldsPanels();
+    stage.draw();
+  } else if (actionId === 'sample-noisy-pins') {
+    document.getElementById('fld-advanced-fold').open = true;
+    document.getElementById('fld-sample-btn')?.click();
   }
 }
 
 function renderPresetsUI() {
   const s = store.state;
-  const is3d = s.mode === 'fields' && s.fieldDim === '3d';
-  const quickEl = document.getElementById('quick-presets');
-  quickEl.innerHTML = '';
+  const isFields = s.mode === 'fields';
+  const is3d = isFields && s.fieldDim === '3d';
 
   const indexPill = document.getElementById('preset-index-pill');
-  const catTag = document.getElementById('preset-cat-tag');
+  const qTag = document.getElementById('mode-question-tag');
   const activeLabel = document.getElementById('preset-active-label');
   const activeBadge = document.getElementById('preset-active-badge');
   const activeTip = document.getElementById('preset-active-tip');
-  const browseLabel = document.getElementById('browse-presets-label');
-  const featLabel = document.getElementById('preset-featured-label');
-  const resetBtn = document.getElementById('btn-reset-preset');
-  resetBtn.hidden = false;
+  const moreBtn = document.getElementById('preset-more-toggle');
+  const moreText = document.getElementById('preset-more-text');
+  const actionBtn = document.getElementById('preset-guide-action');
+  const noticeEl = document.getElementById('preset-notice');
+  const btn2d = document.getElementById('btn-browse-2d');
+  const btn3d = document.getElementById('btn-browse-3d');
+  const label2d = document.getElementById('browse-2d-label');
+  const label3d = document.getElementById('browse-3d-label');
+  document.getElementById('btn-reset-preset').hidden = false;
+
+  label2d.textContent = isFields ? `2D Planar (${PRESETS.length})` : `Presets (${PRESETS.length})`;
+  label3d.textContent = `3D Polyhedra (${POLYHEDRA_3D.length})`;
+  btn3d.hidden = !isFields;
+  btn2d.classList.toggle('is-current', !is3d);
+  btn3d.classList.toggle('is-current', is3d);
+  qTag.textContent = MODE_QUESTIONS[s.mode] || 'What to observe';
+
+  if (presetNoticeText) {
+    noticeEl.textContent = presetNoticeText;
+    noticeEl.hidden = false;
+  } else {
+    noticeEl.hidden = true;
+  }
 
   if (is3d) {
     const idx = Math.max(0, POLYHEDRA_3D.findIndex((x) => x.id === s.field3d.polyId));
     const poly = POLYHEDRA_3D[idx];
     indexPill.textContent = `${idx + 1} / ${POLYHEDRA_3D.length}`;
-    catTag.textContent = '3D Polyhedra';
     activeLabel.textContent = poly.label;
     activeBadge.textContent = poly.badge;
-    activeTip.textContent = poly.tip;
-    activeTip.title = poly.tip;
-    browseLabel.textContent = `All ${POLYHEDRA_3D.length} 3D Benchmarks`;
-    featLabel.textContent = '3D Polyhedra:';
-
-    for (const p of POLYHEDRA_3D) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `preset-btn${s.field3d.polyId === p.id ? ' active' : ''}`;
-      btn.textContent = p.shortLabel;
-      btn.setAttribute('data-tip', p.tip);
-      btn.addEventListener('click', () => select3DPoly(p.id));
-      quickEl.appendChild(btn);
-    }
+    activeTip.textContent = poly.guide || poly.tip;
+    moreBtn.hidden = true;
+    moreText.hidden = true;
+    actionBtn.hidden = true;
   } else {
-    const idx = Math.max(0, PRESETS.findIndex((x) => x.id === s.presetId));
-    const p = PRESETS[idx];
-    indexPill.textContent = `${idx + 1} / ${PRESETS.length}`;
-    catTag.textContent = p.category;
+    const ids = getSteppableIdsForMode();
+    const idx = Math.max(0, ids.indexOf(s.presetId));
+    const p = getPresetById(s.presetId);
+    indexPill.textContent = `${idx + 1} / ${ids.length}`;
     activeLabel.textContent = p.label;
     activeBadge.textContent = p.badge;
-    activeTip.textContent = p.tip;
-    activeTip.title = p.tip;
-    browseLabel.textContent = `All ${PRESETS.length} Presets`;
-    const modeLabel = s.mode === 'chambers' ? 'Chambers' : s.mode === 'fields' ? '2D Fields' : 'Arrangements';
-    featLabel.textContent = `Featured in ${modeLabel}:`;
+    activeTip.textContent = getPresetGuide(p, s.mode);
+    const more = getPresetGuideMore(p, s.mode);
+    moreBtn.hidden = !more;
+    moreBtn.setAttribute('aria-expanded', String(guideMoreOpen && Boolean(more)));
+    moreBtn.textContent = guideMoreOpen ? 'Less' : 'More';
+    moreText.textContent = more;
+    moreText.hidden = !more || !guideMoreOpen;
 
-    const featuredIds = [...(FEATURED_PRESETS_BY_MODE[s.mode] || FEATURED_PRESETS_BY_MODE.arrangements)];
-    if (!featuredIds.includes(p.id)) featuredIds.push(p.id);
-
-    for (const id of featuredIds) {
-      const item = getPresetById(id);
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `preset-btn${s.presetId === item.id ? ' active' : ''}`;
-      btn.textContent = item.shortLabel || item.label.replace(/\s*·.*$/, '');
-      btn.setAttribute('data-tip', `${item.badge} — ${item.tip}`);
-      btn.addEventListener('click', () => select2DPreset(item.id));
-      quickEl.appendChild(btn);
-    }
-
-    const remaining = PRESETS.length - featuredIds.length;
-    if (remaining > 0) {
-      const moreBtn = document.createElement('button');
-      moreBtn.type = 'button';
-      moreBtn.className = 'preset-more-btn';
-      moreBtn.textContent = `+${remaining} more in catalog ▾`;
-      moreBtn.addEventListener('click', () => togglePresetCatalog());
-      quickEl.appendChild(moreBtn);
+    const act = getPresetGuideAction(p, s.mode);
+    if (act) {
+      let lbl = act.label;
+      let dis = false;
+      if (act.id === 'toggle-ziegler-conic-pt') {
+        lbl = isZieglerP6OnConic() ? 'Move P₆ off conic (mdr 5 → 6)' : 'Snap P₆ to conic (mdr 6 → 5)';
+      } else if (act.id === 'toggle-hide-line') {
+        const sel = s.lines.find((l) => l.id === s.selectedLineId);
+        if (!sel) dis = true;
+        else if (!sel.active) lbl = 'Show H (restore A)';
+      } else if (act.id === 'toggle-c-minus1') {
+        lbl = s.fieldSettings.smoothness < 0 ? 'Restore smooth gluing' : act.label;
+      } else if (act.id === 'isolate-free-mode') {
+        lbl = s.fieldSettings.isolateNullMode ? 'Show full flow' : act.label;
+      }
+      actionBtn.textContent = lbl;
+      actionBtn.dataset.actionId = act.id;
+      actionBtn.disabled = dis;
+      actionBtn.hidden = false;
+    } else {
+      actionBtn.hidden = true;
     }
   }
 
-  if (presetCatalogOpen) renderPresetCatalog();
+  if (presetCatalogKind !== null) renderPresetCatalog();
 }
 
 function renderToolbar() {
@@ -862,8 +1158,8 @@ function renderToolbar() {
     else a.removeAttribute('aria-current');
   }
 
-  document.getElementById('btn-undo').disabled = !store.canUndo();
-  document.getElementById('btn-redo').disabled = !store.canRedo();
+  document.getElementById('btn-undo').disabled = is3d || !store.canUndo();
+  document.getElementById('btn-redo').disabled = is3d || !store.canRedo();
 
   for (const m of ['arrangements', 'chambers', 'fields']) {
     document.getElementById(`side-${m}`).classList.toggle('active', m === mode);
@@ -873,11 +1169,9 @@ function renderToolbar() {
   document.getElementById('side-fields-3d').classList.toggle('active', is3d);
   document.getElementById('bottom-fields-2d').classList.toggle('active', !is3d);
   document.getElementById('bottom-fields-3d').classList.toggle('active', is3d);
-  for (const btn of document.querySelectorAll('#fld-dim-switch button')) {
-    btn.setAttribute('aria-pressed', String(btn.dataset.fdim === s.fieldDim));
-  }
 
   const pillsWrap = document.getElementById('tool-pills');
+  const prevToolFocus = pillsWrap.contains(document.activeElement) ? document.activeElement.dataset.toolId : null;
   pillsWrap.hidden = is3d;
   if (is3d) {
     document.getElementById('tool-hint').textContent = 'Drag either 3D viewport to orbit in sync · Scroll to zoom';
@@ -887,7 +1181,7 @@ function renderToolbar() {
           ['edit-pins', 'Move', 'Drag velocity anchors/tips or vortex centers/rim dots (V).'],
           ['add-vel', 'Velocity', 'Drag inside Σ to place a velocity pin (A).'],
           ['add-vortex', 'Vortex', 'Click inside Σ to place a vortex pin ω = ∂v/∂x − ∂u/∂y (Shift for −ω) (W).'],
-          ['toggle-cells', 'Cells', 'Click bounded chambers of the arrangement to add/remove them from Σ (D).'],
+          ['toggle-cells', 'Cells', 'Drag across bounded chambers to add or remove them in one stroke (D).'],
         ]
       : [
           ['select', 'Move', 'Drag points, translate lines, or rotate free lines (V / Esc).'],
@@ -901,6 +1195,7 @@ function renderToolbar() {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'tool-pill';
+      btn.dataset.toolId = id;
       btn.innerHTML = `${TOOL_ICONS[id] || ''}<span>${label}</span>`;
       btn.setAttribute('aria-pressed', String(tool === id));
       btn.setAttribute('data-tip', tip);
@@ -912,18 +1207,29 @@ function renderToolbar() {
       });
       pillsWrap.appendChild(btn);
     }
+    if (prevToolFocus) pillsWrap.querySelector(`button[data-tool-id="${prevToolFocus}"]`)?.focus?.();
     document.getElementById('tool-hint').textContent = TOOL_HINTS[tool] || '';
   }
 
-  document.getElementById('tb-snap').closest('.tb-check').hidden = is3d;
+  const snapApplies = !is3d && !(isFields && (tool === 'edit-pins' || tool === 'add-vel' || tool === 'add-vortex' || tool === 'toggle-cells'));
+  document.getElementById('tb-snap-wrap').hidden = !snapApplies;
   document.getElementById('tb-snap').checked = s.snapGrid;
   document.getElementById('tb-coned').checked = s.coned;
-  document.getElementById('tb-coned-wrap').hidden = isFields;
+  document.getElementById('tb-coned-wrap').hidden = mode !== 'arrangements';
   document.getElementById('tb-conic').checked = s.showZieglerConic;
-  document.getElementById('tb-conic-wrap').hidden = isFields;
+  document.getElementById('tb-conic-wrap').hidden = !(
+    mode === 'arrangements' && (s.presetId === 'ziegler_pair' || s.showZieglerConic)
+  );
   document.getElementById('tb-gen-wrap').hidden = mode !== 'arrangements';
-  document.getElementById('tb-layer-wrap').hidden = !isFields || is3d;
+  const pinInspBtn = document.getElementById('tb-pin-inspector');
+  pinInspBtn.hidden = !isFields || is3d;
+  pinInspBtn.setAttribute('aria-pressed', String(isFields && !is3d && Boolean(s.fieldSettings.showPinInspector && s.selectedPin)));
+  document.getElementById('tb-view-wrap').hidden = is3d;
+  document.getElementById('tb-view-fields-sec').hidden = !isFields || is3d;
   document.getElementById('tb-layer-select').value = s.fieldSettings.scalarLayer;
+  document.getElementById('view-grid').checked = s.viewPrefs.showGrid;
+  document.getElementById('view-axes').checked = s.viewPrefs.showAxes;
+  document.getElementById('view-labels').checked = s.viewPrefs.showLabels;
 
   const tbPlay = document.getElementById('tb-fld-play');
   const tbReplay = document.getElementById('tb-fld-replay');
@@ -931,10 +1237,7 @@ function renderToolbar() {
   tbReplay.hidden = !isFields;
   tbPlay.textContent = s.fieldSettings.playing ? 'Pause' : 'Play';
   tbPlay.setAttribute('aria-pressed', String(s.fieldSettings.playing));
-
-  document.getElementById('dock-grid').setAttribute('aria-pressed', String(s.viewPrefs.showGrid));
-  document.getElementById('dock-axes').setAttribute('aria-pressed', String(s.viewPrefs.showAxes));
-  document.getElementById('dock-labels').setAttribute('aria-pressed', String(s.viewPrefs.showLabels));
+  document.getElementById('tb-f3d-cam-reset').hidden = !is3d;
 
   if (mode === 'arrangements') {
     const gSel = document.getElementById('tb-gen-select');
@@ -951,7 +1254,8 @@ function renderToolbar() {
   document.getElementById('canvas-deck').hidden = is3d;
   document.getElementById('fields-3d-deck').hidden = !is3d;
 
-  const showDual2D = isFields && !is3d && s.fieldSettings.compareUnconstrained && Boolean(ctxData.uncFit);
+  const hasConstraint = s.fieldSettings.tangential || s.fieldSettings.divFree;
+  const showDual2D = isFields && !is3d && hasConstraint && s.fieldSettings.compareUnconstrained && Boolean(ctxData.uncFit);
   const showCone = s.showConingPanel && !isFields;
   document.getElementById('tb-toggle-cone-view').hidden = isFields;
   document.getElementById('tb-toggle-cone-view').setAttribute('aria-pressed', String(showCone));
@@ -969,8 +1273,35 @@ function renderToolbar() {
     document.getElementById('fld-prop-subbadge').textContent = `dim = ${ctxData.fieldFit?.dim ?? 0}`;
     document.getElementById('fld-base-subbadge').textContent = `dim = ${ctxData.uncFit?.dim ?? 0}`;
   }
+  const storyBanner = document.getElementById('fld-story-banner');
+  const totPins = s.velPins.length + s.vortexPins.length;
+  const showStory = showDual2D && totPins > 0 && !s.fieldSettings.isolateNullMode;
+  storyBanner.hidden = !showStory;
+  if (showStory) {
+    const pDim = ctxData.fieldFit?.dim ?? 0;
+    const bDim = ctxData.uncFit?.dim ?? 0;
+    const { tangential, divFree } = s.fieldSettings;
+    const claim = (tangential && divFree)
+      ? 'Proposed respects the walls and preserves area; Baseline does not.'
+      : tangential
+        ? 'Proposed respects the walls (∇·ξ unconstrained); Baseline does not.'
+        : 'Proposed preserves area (wall flux unconstrained); Baseline does not.';
+    document.getElementById('fld-story-lead').textContent =
+      `Same ${totPins} measurement${totPins === 1 ? '' : 's'}. ${claim}`;
+    document.getElementById('fld-story-meta').textContent = `${pDim} params vs ${bDim} · Drag a pin`;
+  }
+  document.getElementById('fld-area-chart-wrap').hidden = !(isFields && !is3d && s.fieldSettings.showParcel && Boolean(ctxData.fieldFit));
+  document.getElementById('fld-area-base-leg').hidden = !showDual2D;
+  renderColorbar(stage.getHeatmapScale());
+
+  if (s.coningSubmode === 'shi-ish' && s.presetId !== 'shi_3' && s.presetId !== 'ish_3') {
+    s.coningSubmode = '3d';
+  }
+  const showShiIshBtn = mode === 'arrangements' && (s.presetId === 'shi_3' || s.presetId === 'ish_3');
+  document.getElementById('cone-mode-shi-ish').hidden = !showShiIshBtn;
   document.getElementById('cone-mode-3d').setAttribute('aria-pressed', String(s.coningSubmode === '3d'));
   document.getElementById('cone-mode-rp2').setAttribute('aria-pressed', String(s.coningSubmode === 'rp2'));
+  document.getElementById('cone-mode-shi-ish').setAttribute('aria-pressed', String(s.coningSubmode === 'shi-ish'));
 }
 
 function renderArrangementsPanels() {
@@ -983,6 +1314,7 @@ function renderArrangementsPanels() {
   document.getElementById('arr-line-count').textContent = isWeighted
     ? `${activeCount} lines · Σm=${wTotal}`
     : `${activeCount} lines${s.points.length ? ` · ${s.points.length} pts` : ''}${s.coned ? ' + H∞' : ''}`;
+  document.getElementById('btn-all-m2').hidden = isWeighted;
   document.getElementById('btn-reset-m1').hidden = !isWeighted;
 
   // GeoGebra Algebra View (Points + Lines with visibility marbles, definitions, live values, hover sync)
@@ -1039,9 +1371,20 @@ function renderArrangementsPanels() {
     });
 
     row.append(left, del);
+    row.setAttribute('role', 'button');
+    row.tabIndex = 0;
     row.addEventListener('mouseenter', () => { s.hoveredObject = { type: 'point', id: pt.id }; stage.draw(); coningView.draw(); });
     row.addEventListener('mouseleave', () => { s.hoveredObject = null; stage.draw(); coningView.draw(); });
     row.addEventListener('click', () => { s.selectedPointId = pt.id; s.selectedLineId = null; renderAll(); });
+    row.addEventListener('keydown', (e) => {
+      if (e.target !== row) return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        s.selectedPointId = pt.id;
+        s.selectedLineId = null;
+        renderAll();
+      }
+    });
     row.addEventListener('dblclick', (e) => {
       if (pt.kind === 'free') openInlineEditor({ type: 'point', id: pt.id, clientX: e.clientX, clientY: e.clientY });
     });
@@ -1121,13 +1464,23 @@ function renderArrangementsPanels() {
     });
 
     row.append(left, multBtn, badge, del);
-    row.addEventListener('mouseenter', () => { s.hoveredObject = { type: 'line', id: l.id }; stage.draw(); coningView.draw(); });
-    row.addEventListener('mouseleave', () => { s.hoveredObject = null; stage.draw(); coningView.draw(); });
-    row.addEventListener('click', () => {
+    row.setAttribute('role', 'button');
+    row.tabIndex = 0;
+    const selectThisLine = () => {
       s.selectedLineId = l.id;
       s.selectedPointId = null;
       ctxData.adr = analyzeAdditionDeletion(s.lines, l.id, { coned: s.coned, infMultiplicity: s.infMultiplicity, maxDegree: 6 });
       renderAll();
+    };
+    row.addEventListener('mouseenter', () => { s.hoveredObject = { type: 'line', id: l.id }; stage.draw(); coningView.draw(); });
+    row.addEventListener('mouseleave', () => { s.hoveredObject = null; stage.draw(); coningView.draw(); });
+    row.addEventListener('click', selectThisLine);
+    row.addEventListener('keydown', (e) => {
+      if (e.target !== row) return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        selectThisLine();
+      }
     });
     row.addEventListener('dblclick', (e) => openInlineEditor({ type: 'line', id: l.id, clientX: e.clientX, clientY: e.clientY }));
     listEl.appendChild(row);
@@ -1178,16 +1531,10 @@ function renderArrangementsPanels() {
 
   // Addition–Deletion–Restriction Panel
   const adrEl = document.getElementById('adr-panel');
-  const decMBtn = document.getElementById('btn-dec-m');
-  const incMBtn = document.getElementById('btn-inc-m');
   if (!adr) {
-    decMBtn.disabled = true;
-    incMBtn.disabled = true;
     adrEl.innerHTML = '<div class="adr-chi">Select a line on the canvas or Algebra view to inspect (A′, A, Aᴴ).</div>';
   } else {
     const tMult = getLineMultiplicity(adr.targetLine);
-    decMBtn.disabled = !adr.isTargetActive || tMult <= 1;
-    incMBtn.disabled = !adr.isTargetActive || tMult >= 9;
     const verdictCls = (adr.terao.freeAddition || adr.terao.freeDeletion || adr.abeDivision.divides)
       ? 'free' : (adr.terao.spogFromFree ? 'spog' : '');
     let verdictText = '';
@@ -1204,7 +1551,7 @@ function renderArrangementsPanels() {
     } else {
       verdictText = `A′: ${adr.saitoAprime.classification} (${adr.saitoAprime.degrees.join(',')}) · A: ${adr.saitoA.classification} (${adr.saitoA.degrees.join(',')}).`;
     }
-    document.getElementById('btn-toggle-selected-line').textContent = adr.isTargetActive ? 'Delete H' : 'Restore H';
+    document.getElementById('btn-toggle-selected-line').textContent = adr.isTargetActive ? 'Hide H' : 'Show H';
 
     const zExp = adr.ziegler?.exponents || [0, 0];
     const yoshNote = adr.yoshinagaDefect !== null
@@ -1250,13 +1597,18 @@ function renderArrangementsPanels() {
           ? 'Undetermined'
           : 'Non-free';
     const mdr = gens.find((g) => !g.isEuler)?.degree ?? '> 6';
-    const planeLabel = saito.isWeighted ? `|A|=${s.lines.filter(isLineActive).length + (s.coned ? 1 : 0)}, Σm=${saito.totalWeight}` : `${s.lines.filter(isLineActive).length}${s.coned ? ' + H∞' : ''}`;
+    const supportCount = ctxData.planeMap ? ctxData.planeMap.length : (s.lines.filter(isLineActive).length + (s.coned ? 1 : 0));
+    const planeLabel = saito.isWeighted ? `|A|=${supportCount}, Σm=${saito.totalWeight}` : `${ctxData.planeMap ? ctxData.planeMap.filter((p) => !p.isInfinity).length : s.lines.filter(isLineActive).length}${s.coned ? ' + H∞' : ''}`;
+    const clsLabel = saito.isFree ? (saito.isWeighted ? 'Free (weighted)' : 'Free') : saito.isSpog ? 'SPOG (pd = 1)' : saito.classification === 'undetermined' ? 'Undetermined' : 'Non-free';
+    document.getElementById('arr-verdict-headline').textContent =
+      `${clsLabel} · degrees (${saito.degrees.join(', ')}) · mdr = ${mdr} · ${planeLabel}`;
+    document.getElementById('arr-cert-summary').textContent =
+      `Generators (${gens.length}) & Saito certificate`;
     document.getElementById('arr-stats').innerHTML = [
       [saito.isWeighted ? 'Planes / Σm' : '|Planes|', planeLabel, 'Active central hyperplanes in Q³ and total divisor weight Σm(H).'],
       ['Chambers C_aff', `${analysis.chamberCount} (${analysis.boundedCount} bdd)`, 'Exact affine chamber count and bounded count |χ_aff(1)|.'],
       ['χ(A, t)', formatChiPolynomial(lattice.chi), 'Characteristic polynomial of the central arrangement in Q³.'],
-      ['Degrees', `(${saito.degrees.join(', ')})`, 'Minimal homogeneous generator degrees found for D(A).'],
-      ['mdr(A)', String(mdr), 'Least degree of a non-Euler logarithmic derivation (Ziegler A=6 vs B=5).'],
+      ['mdr(A)', String(mdr), 'Least degree of a non-Euler logarithmic derivation (Ziegler conic jump: 5 ↔ 6).'],
     ].map(([k, v, tip]) => `<div class="stat-box" data-tip="${tip}"><div class="stat-label">${k}</div><div class="stat-val">${v}</div></div>`).join('');
 
     const genListEl = document.getElementById('arr-gens-list');
@@ -1357,102 +1709,37 @@ function renderHasseSVG() {
   updateHl();
 }
 
-function renderChambersPanels() {
+let activeChamberSliderGesture = false;
+
+function renderChambersStatsAndStrip(a) {
   const s = store.state;
-  const a = ctxData.analysis;
-  const badge = document.getElementById('ch-b2-badge');
-  if (a.fourDoubleExact !== null) {
-    badge.className = `status-badge ${a.b2 ? 'free' : 'spog'}`;
-    badge.textContent = a.b2 ? 'B₂ · Min 25' : 'Non-B₂ · Min 26';
-  } else {
-    badge.className = 'status-badge';
-    badge.textContent = `${a.families.length} dirs`;
-  }
-  document.getElementById('ch-m-vec').textContent = `m = (${a.m.join(',')})`;
-
-  const listEl = document.getElementById('ch-offset-list');
-  listEl.innerHTML = '';
-  a.families.forEach((fam, fIdx) => {
-    const box = document.createElement('div');
-    box.className = 'offset-group';
-    const col = LINE_PALETTE[fIdx % LINE_PALETTE.length];
-    const head = document.createElement('div');
-    head.className = 'offset-group-head';
-    const famLabel = document.createElement('span');
-    famLabel.style.color = col;
-    famLabel.textContent = `(${fam.a}, ${fam.b})·x = c`;
-
-    const multCtrls = document.createElement('span');
-    multCtrls.className = 'fam-mult-controls';
-    const minusBtn = document.createElement('button');
-    minusBtn.type = 'button';
-    minusBtn.className = 'fam-mult-btn';
-    minusBtn.textContent = '−';
-    minusBtn.setAttribute('aria-label', `Remove parallel line from direction (${fam.a}, ${fam.b})`);
-    minusBtn.setAttribute('data-tip', 'Remove one parallel translate from this direction family.');
-    minusBtn.addEventListener('click', () => {
-      store.commit((st) => {
-        st.lines = removeParallelTranslate(st.lines, fam.a, fam.b);
-        if (st.selectedLineId !== null && !st.lines.some((l) => l.id === st.selectedLineId)) {
-          st.selectedLineId = st.lines[0]?.id ?? null;
-        }
-      });
-      recompute();
-    });
-    const mTxt = document.createElement('span');
-    mTxt.textContent = `m=${fam.lines.length}`;
-    const plusBtn = document.createElement('button');
-    plusBtn.type = 'button';
-    plusBtn.className = 'fam-mult-btn';
-    plusBtn.textContent = '+';
-    plusBtn.setAttribute('aria-label', `Add parallel line to direction (${fam.a}, ${fam.b})`);
-    plusBtn.setAttribute('data-tip', 'Add a new parallel translate to this direction family.');
-    plusBtn.addEventListener('click', () => {
-      store.commit((st) => {
-        const id = st.nextLineId++;
-        const lbl = nextLineLabel(st.lines);
-        st.lines = addParallelTranslate(st.lines, fam.a, fam.b, id);
-        const added = st.lines.find((l) => l.id === id);
-        if (added) added.label = lbl;
-      });
-      recompute();
-    });
-    multCtrls.append(minusBtn, mTxt, plusBtn);
-    head.append(famLabel, multCtrls);
-    box.appendChild(head);
-    fam.lines.forEach((fl, lIdx) => {
-      const row = document.createElement('div');
-      row.className = 'offset-slider-item';
-      const lbl = document.createElement('span'); lbl.textContent = `c${fIdx + 1},${lIdx + 1}`;
-      const sl = document.createElement('input');
-      sl.type = 'range'; sl.min = '-3.5'; sl.max = '3.5';
-      sl.step = s.snapGrid ? '0.5' : '0.05'; sl.value = String(fl.cf);
-      const val = document.createElement('span'); val.textContent = formatFracClean(fl.c);
-      sl.addEventListener('pointerdown', () => store.beginGesture());
-      sl.addEventListener('input', () => {
-        const line = s.lines.find((x) => x.id === fl.id);
-        if (!line) return;
-        line.kind = 'eq';
-        const step = s.snapGrid ? 2 : 20;
-        line.c = new Frac(BigInt(Math.round(Number(sl.value) * step)), BigInt(step));
-        val.textContent = formatFracClean(line.c);
-        recompute({ deferAlgebra: true });
-      });
-      sl.addEventListener('change', () => { store.endGesture(); recompute(); });
-      row.append(lbl, sl, val);
-      box.appendChild(row);
-    });
-    listEl.appendChild(box);
-  });
-
-  const profStr = [...a.profile.entries()].sort((x, y) => x[0] - y[0]).map(([k, v]) => `p${k}=${v}`).join(' ') || '—';
+  const boundLabel = a.isExactMinimum ? 'Exact min' : 'Certified lower bound';
+  const boundNote = a.isExactMinimum
+    ? `Exact minimum certified (${a.fourDoubleExact !== null ? 'B₂/non-B₂ theorem' : a.n3Exact !== null ? '3-direction formula' : 'bound matches current count'}).`
+    : `Subarrangement ≥ ${a.subBound}, Ceiling (q=${a.qBound}) ≥ ${a.ceilBound}.`;
+  document.getElementById('ch-verdict-headline').textContent =
+    `${a.maxChambers} max − ${a.omega} saved = ${a.chamberCount} chambers (${a.boundedCount} bounded) · ${boundLabel}: ${a.certifiedLower}`;
   document.getElementById('ch-stats').innerHTML = [
     ['Chambers C', `${a.chamberCount} (${a.boundedCount} bdd)`, 'Total affine chambers and bounded polygons inside R².'],
-    ['Certified min', `${a.certifiedLower}`, `Subarrangement ≥ ${a.subBound}, Ceiling (q=${a.qBound}) ≥ ${a.ceilBound}.`],
+    [boundLabel, `${a.certifiedLower}`, boundNote],
     ['Generic max', `${a.maxChambers}`, 'Maximum chambers when all crossings are simple (k = 2).'],
     ['Reduction ω', `${a.omega}`, 'ω = C_max − C = Σ C(k−1, 2) p_k saved by triple+ crossings.'],
-    ['Profile p_k', profStr, 'Count of finite intersections of multiplicity k.'],
   ].map(([k, v, tip]) => `<div class="stat-box" data-tip="${tip}"><div class="stat-label">${k}</div><div class="stat-val">${v}</div></div>`).join('');
+
+  const pChips = document.getElementById('ch-profile-chips');
+  pChips.innerHTML = '';
+  for (const [k, v] of [...a.profile.entries()].sort((x, y) => x[0] - y[0])) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'profile-chip';
+    chip.textContent = `p${k} = ${v}`;
+    chip.setAttribute('data-tip', `Hover to highlight all ${v} multiplicity-${k} crossing${v === 1 ? '' : 's'} on the canvas.`);
+    chip.addEventListener('mouseenter', () => stage.setHighlightMultiplicity(k));
+    chip.addEventListener('mouseleave', () => stage.setHighlightMultiplicity(null));
+    chip.addEventListener('focus', () => stage.setHighlightMultiplicity(k));
+    chip.addEventListener('blur', () => stage.setHighlightMultiplicity(null));
+    pChips.appendChild(chip);
+  }
 
   const strip = document.getElementById('ch-count-strip');
   const reachedLabel = document.getElementById('ch-reached-label');
@@ -1475,6 +1762,124 @@ function renderChambersPanels() {
   }
 }
 
+function renderChambersPanels() {
+  const s = store.state;
+  const a = ctxData.analysis;
+  const badge = document.getElementById('ch-b2-badge');
+  if (a.fourDoubleExact !== null) {
+    badge.className = `status-badge ${a.b2 ? 'free' : 'spog'}`;
+    badge.textContent = a.b2 ? 'B₂ · Min 25' : 'Non-B₂ · Min 26';
+  } else {
+    badge.className = 'status-badge';
+    badge.textContent = `${a.families.length} dirs`;
+  }
+  document.getElementById('ch-m-vec').textContent = `m = (${a.m.join(',')})`;
+
+  // Preserve the active range slider DOM node while dragging or stepping via keyboard.
+  if (!activeChamberSliderGesture) {
+    const listEl = document.getElementById('ch-offset-list');
+    const prevFocusedLineId = listEl.contains(document.activeElement) ? document.activeElement.dataset.lineId : null;
+    listEl.innerHTML = '';
+    a.families.forEach((fam, fIdx) => {
+      const box = document.createElement('div');
+      box.className = 'offset-group';
+      const col = LINE_PALETTE[fIdx % LINE_PALETTE.length];
+      const head = document.createElement('div');
+      head.className = 'offset-group-head';
+      const famLabel = document.createElement('span');
+      famLabel.style.color = col;
+      famLabel.textContent = `(${fam.a}, ${fam.b})·x = c`;
+
+      const multCtrls = document.createElement('span');
+      multCtrls.className = 'fam-mult-controls';
+      const minusBtn = document.createElement('button');
+      minusBtn.type = 'button';
+      minusBtn.className = 'fam-mult-btn';
+      minusBtn.textContent = '−';
+      minusBtn.setAttribute('aria-label', `Remove parallel line from direction (${fam.a}, ${fam.b})`);
+      minusBtn.setAttribute('data-tip', 'Remove one parallel translate from this direction family.');
+      minusBtn.addEventListener('click', () => {
+        store.commit((st) => {
+          st.lines = removeParallelTranslate(st.lines, fam.a, fam.b);
+          if (st.selectedLineId !== null && !st.lines.some((l) => l.id === st.selectedLineId)) {
+            st.selectedLineId = st.lines[0]?.id ?? null;
+          }
+        });
+        recompute();
+      });
+      const mTxt = document.createElement('span');
+      mTxt.textContent = `m=${fam.lines.length}`;
+      const plusBtn = document.createElement('button');
+      plusBtn.type = 'button';
+      plusBtn.className = 'fam-mult-btn';
+      plusBtn.textContent = '+';
+      plusBtn.setAttribute('aria-label', `Add parallel line to direction (${fam.a}, ${fam.b})`);
+      plusBtn.setAttribute('data-tip', 'Add a new parallel translate to this direction family.');
+      plusBtn.addEventListener('click', () => {
+        store.commit((st) => {
+          const id = st.nextLineId++;
+          const lbl = nextLineLabel(st.lines);
+          st.lines = addParallelTranslate(st.lines, fam.a, fam.b, id);
+          const added = st.lines.find((l) => l.id === id);
+          if (added) added.label = lbl;
+        });
+        recompute();
+      });
+      multCtrls.append(minusBtn, mTxt, plusBtn);
+      head.append(famLabel, multCtrls);
+      box.appendChild(head);
+      fam.lines.forEach((fl, lIdx) => {
+        const row = document.createElement('div');
+        row.className = 'offset-slider-item';
+        const lbl = document.createElement('span'); lbl.textContent = `c${fIdx + 1},${lIdx + 1}`;
+        const sl = document.createElement('input');
+        sl.type = 'range';
+        const maxBound = Math.max(3.5, Math.ceil(Math.abs(fl.cf) + 0.5));
+        const offHalfGrid = Math.abs(fl.cf * 2 - Math.round(fl.cf * 2)) > 1e-9;
+        const stepNum = (!s.snapGrid || offHalfGrid) ? 0.05 : 0.5;
+        sl.min = String(-maxBound);
+        sl.max = String(maxBound);
+        sl.step = String(stepNum);
+        sl.value = String(fl.cf);
+        sl.dataset.lineId = String(fl.id);
+        sl.setAttribute('aria-label', `Offset c${fIdx + 1},${lIdx + 1} for direction (${fam.a}, ${fam.b})`);
+        const val = document.createElement('span'); val.textContent = formatFracClean(fl.c);
+        sl.addEventListener('input', () => {
+          if (!activeChamberSliderGesture) {
+            activeChamberSliderGesture = true;
+            store.beginGesture();
+          }
+          const line = s.lines.find((x) => x.id === fl.id);
+          if (!line) return;
+          line.kind = 'eq';
+          const denom = stepNum === 0.5 ? 2 : 20;
+          line.c = new Frac(BigInt(Math.round(Number(sl.value) * denom)), BigInt(denom));
+          val.textContent = formatFracClean(line.c);
+          recompute({ deferAlgebra: true });
+        });
+        const finishGesture = () => {
+          if (!activeChamberSliderGesture) return;
+          activeChamberSliderGesture = false;
+          store.endGesture();
+          recompute();
+        };
+        sl.addEventListener('change', finishGesture);
+        sl.addEventListener('pointercancel', finishGesture);
+        sl.addEventListener('blur', finishGesture);
+        row.append(lbl, sl, val);
+        box.appendChild(row);
+      });
+      listEl.appendChild(box);
+    });
+    if (prevFocusedLineId) {
+      const target = listEl.querySelector(`input[data-line-id="${prevFocusedLineId}"]`);
+      if (target) target.focus();
+    }
+  }
+
+  renderChambersStatsAndStrip(a);
+}
+
 function renderFieldsPanels() {
   const s = store.state;
   const fs = s.fieldSettings;
@@ -1483,118 +1888,206 @@ function renderFieldsPanels() {
 
   document.getElementById('fld-tangential').checked = fs.tangential;
   document.getElementById('fld-divfree').checked = fs.divFree;
-  document.getElementById('fld-compare-unc').checked = fs.compareUnconstrained;
+  const hasConstraint = fs.tangential || fs.divFree;
+  const cmpChk = document.getElementById('fld-compare-unc');
+  cmpChk.checked = fs.compareUnconstrained;
+  cmpChk.disabled = !hasConstraint;
+  document.getElementById('fld-compare-wrap').style.opacity = hasConstraint ? '1' : '0.52';
   document.getElementById('fld-show-piv').checked = fs.showPivGrid;
   document.getElementById('fld-show-particles').checked = fs.showParticles;
   document.getElementById('fld-show-parcel').checked = fs.showParcel;
   document.getElementById('fld-degree').value = String(fs.degree);
   document.getElementById('fld-deg-val').textContent = String(fs.degree);
-  const pBtn = document.getElementById('fld-particles-btn');
-  pBtn.textContent = fs.playing ? 'Pause' : 'Play';
-  pBtn.setAttribute('aria-pressed', String(fs.playing));
 
+  const hasSeams = Boolean(complex?.interiorEdgeCount > 0);
+  document.getElementById('fld-smooth-hint').textContent = hasSeams ? '' : '(no seams)';
   for (const btn of document.querySelectorAll('#fld-smooth-group button')) {
+    btn.disabled = !hasSeams;
     btn.setAttribute('aria-pressed', String(Number(btn.dataset.smooth) === fs.smoothness));
   }
+  const lostNote = ctxData.lostChamberCount > 0 ? ` · ${ctxData.lostChamberCount} dropped` : '';
   document.getElementById('fld-cell-summary').textContent = complex?.cells.length
-    ? `${complex.cells.length} cell${complex.cells.length === 1 ? '' : 's'} · ${complex.interiorEdgeCount} seam${complex.interiorEdgeCount === 1 ? '' : 's'}`
+    ? `${complex.cells.length} cell${complex.cells.length === 1 ? '' : 's'} · ${complex.interiorEdgeCount} seam${complex.interiorEdgeCount === 1 ? '' : 's'}${lostNote}`
     : 'Empty Σ';
   document.getElementById('fld-dim-badge').textContent = fit ? `dim = ${fit.dim}` : 'dim = 0';
 
+  const totalPins = s.velPins.length + s.vortexPins.length;
+  const activePins = fit ? (fit.activeVelCount + fit.activeVortCount) : totalPins;
+  const outPins = Math.max(0, totalPins - activePins);
+  const outNote = outPins > 0 ? ` · ${outPins} outside Σ` : '';
+  document.getElementById('fld-pin-summary').textContent = totalPins
+    ? `${s.velPins.length} vel · ${s.vortexPins.length} vortex${outNote}`
+    : 'No pins';
+  document.getElementById('fld-pin-count-inline').textContent = totalPins
+    ? `${totalPins} pin${totalPins === 1 ? '' : 's'}${outNote}`
+    : '0 pins';
+  document.getElementById('fld-clear-pins').disabled = totalPins === 0;
+  document.getElementById('fld-adv-badge').textContent = fit && fit.nullity > 0 ? `${fit.nullity} free` : 'unique';
+
+  // Toggleable Selected Pin numeric editor
+  let selObj = null;
+  let selIdx = -1;
+  if (s.selectedPin) {
+    const list = s.selectedPin.kind === 'vel' ? s.velPins : s.vortexPins;
+    selIdx = list.findIndex((p) => p.id === s.selectedPin.id);
+    if (selIdx >= 0) selObj = list[selIdx];
+    else s.selectedPin = null;
+  }
+  const showInsp = Boolean(fs.showPinInspector && selObj);
+  document.getElementById('fld-pin-inspector').hidden = !showInsp;
+  document.getElementById('tb-pin-inspector').setAttribute('aria-pressed', String(showInsp));
+  if (showInsp) {
+    setInputValIfUnfocused(document.getElementById('pin-insp-x'), selObj.x.toFixed(2));
+    setInputValIfUnfocused(document.getElementById('pin-insp-y'), selObj.y.toFixed(2));
+    const velFields = document.getElementById('pin-insp-vel-fields');
+    const vortFields = document.getElementById('pin-insp-vort-fields');
+    if (s.selectedPin.kind === 'vel') {
+      document.getElementById('pin-insp-title').textContent = `Velocity pin #${selIdx + 1}`;
+      velFields.hidden = false;
+      vortFields.hidden = true;
+      setInputValIfUnfocused(document.getElementById('pin-insp-u'), selObj.u.toFixed(2));
+      setInputValIfUnfocused(document.getElementById('pin-insp-v'), selObj.v.toFixed(2));
+      const spd = Math.hypot(selObj.u, selObj.v);
+      const deg = Math.round((Math.atan2(selObj.v, selObj.u) * 180) / Math.PI);
+      document.getElementById('pin-insp-polar').textContent = `|v| = ${spd.toFixed(2)} · ${deg}°`;
+    } else {
+      document.getElementById('pin-insp-title').textContent = `Vortex pin #${selIdx + 1}`;
+      velFields.hidden = true;
+      vortFields.hidden = false;
+      setInputValIfUnfocused(document.getElementById('pin-insp-omega'), selObj.omega.toFixed(2));
+      setInputValIfUnfocused(document.getElementById('pin-insp-omega-range'), String(Math.max(-15, Math.min(15, selObj.omega))));
+    }
+  }
+
+  // Unpinned flow modes card (smooth, RMS-normalized nullspace eddies)
   const kerCard = document.getElementById('fld-kernel-card');
   if (fit && fit.nullity > 0) {
     kerCard.hidden = false;
-    document.getElementById('fld-nullity-badge').textContent = `${fit.nullity}D kernel`;
-    const modeRow = document.getElementById('fld-kmode-row');
-    const modeSel = document.getElementById('fld-kernel-mode');
-    if (fit.nullity > 1) {
-      modeRow.hidden = false;
-      modeSel.innerHTML = Array.from({ length: Math.min(fit.nullity, 8) }, (_, i) => `<option value="${i}">Kernel mode ${i + 1} / ${fit.nullity}</option>`).join('');
-      modeSel.value = String(fit.kernelMode);
-    } else modeRow.hidden = true;
-    document.getElementById('fld-kappa').value = String(fit.kernelAmp);
-    document.getElementById('fld-kappa-val').textContent = fit.kernelAmp.toFixed(2);
-  } else kerCard.hidden = true;
+    document.getElementById('fld-nullity-badge').textContent = `${fit.nullity} free DOF${fit.nullity === 1 ? '' : 's'}`;
+    document.getElementById('fld-dof-note').textContent =
+      `Pins fix ${fit.rank} of ${fit.dim} DOFs — vary remaining flow without altering pins${fit.truncatedNullspace ? ' (from first 32 modes)' : ''}:`;
+    const labels = fit.nullity === 1
+      ? ['Mode 1 (free swirl)']
+      : ['Mode 1 (smoothest)', 'Mode 2 (smoothest)', 'Mode 3 (smoothest)'];
+    const weights = Array.isArray(fs.freeWeights) ? fs.freeWeights : [0, 0, 0];
+    const modeCount = fit.freeModeCount ?? Math.min(fit.nullity, 3);
+    for (let j = 0; j < 3; j++) {
+      const row = document.getElementById(`fld-free-row-${j}`);
+      const show = j < modeCount;
+      row.hidden = !show;
+      if (show) {
+        document.getElementById(`fld-free-lbl-${j}`).textContent = labels[j];
+        const w = Number(weights[j] || 0);
+        document.getElementById(`fld-free-w${j}`).value = String(w);
+        document.getElementById(`fld-free-val-${j}`).textContent = w.toFixed(2);
+      }
+    }
+    document.getElementById('fld-isolate-null').checked = Boolean(fs.isolateNullMode);
+  } else {
+    kerCard.hidden = true;
+  }
 
-  const pinList = document.getElementById('fld-pin-list');
-  pinList.innerHTML = '';
-  for (const p of s.velPins) {
-    const isSel = s.selectedPin?.kind === 'vel' && s.selectedPin.id === p.id;
-    const row = document.createElement('div');
-    row.className = `pin-row${isSel ? ' selected' : ''}`;
-    row.innerHTML = `<div class="pin-row-head"><span>v(${p.x.toFixed(2)},${p.y.toFixed(2)})=(${p.u.toFixed(2)},${p.v.toFixed(2)})</span><button type="button" class="btn ghost small" style="padding:1px 5px">×</button></div>`;
-    row.addEventListener('click', () => { s.selectedPin = { kind: 'vel', id: p.id }; renderFieldsPanels(); stage.draw(); });
-    row.querySelector('button').addEventListener('click', (e) => {
-      e.stopPropagation();
-      store.commit((st) => { st.velPins = st.velPins.filter((x) => x.id !== p.id); if (st.selectedPin?.id === p.id) st.selectedPin = null; });
-      recompute();
-    });
-    pinList.appendChild(row);
-  }
-  for (const p of s.vortexPins) {
-    const isSel = s.selectedPin?.kind === 'vortex' && s.selectedPin.id === p.id;
-    const row = document.createElement('div');
-    row.className = `pin-row${isSel ? ' selected' : ''}`;
-    const head = document.createElement('div'); head.className = 'pin-row-head';
-    const txt = document.createElement('span'); txt.textContent = `ω(${p.x.toFixed(2)},${p.y.toFixed(2)}) = ${p.omega.toFixed(2)}`;
-    const del = document.createElement('button'); del.type = 'button'; del.className = 'btn ghost small'; del.style.padding = '1px 5px'; del.textContent = '×';
-    del.addEventListener('click', (e) => {
-      e.stopPropagation();
-      store.commit((st) => { st.vortexPins = st.vortexPins.filter((x) => x.id !== p.id); if (st.selectedPin?.id === p.id) st.selectedPin = null; });
-      recompute();
-    });
-    head.append(txt, del);
-    const sl = document.createElement('input');
-    sl.type = 'range'; sl.min = '-15'; sl.max = '15'; sl.step = '0.25'; sl.value = String(p.omega);
-    sl.addEventListener('pointerdown', () => store.beginGesture());
-    sl.addEventListener('input', () => {
-      p.omega = Number(sl.value);
-      txt.textContent = `ω(${p.x.toFixed(2)},${p.y.toFixed(2)}) = ${p.omega.toFixed(2)}`;
-      recomputeFields(); stage.invalidateHeatmap(); stage.draw(); renderFieldsStatsOnly();
-    });
-    sl.addEventListener('change', () => { store.endGesture(); recompute(); });
-    row.append(head, sl);
-    row.addEventListener('click', () => { s.selectedPin = { kind: 'vortex', id: p.id }; renderFieldsPanels(); stage.draw(); });
-    pinList.appendChild(row);
-  }
-  if (!s.velPins.length && !s.vortexPins.length) {
-    pinList.innerHTML = '<div class="mini-note" style="margin:0">Pick Velocity or Vortex on the toolbar to place pins inside Σ.</div>';
-  }
   renderFieldsStatsOnly();
+}
+
+function ensurePairedFieldStatsDOM() {
+  const stats = document.getElementById('fld-stats');
+  if (stats.dataset.built === '1') return;
+  const defs = [
+    ['rmse', 'Pin RMSE', 'Root-mean-square residual across active velocity and vortex pins.'],
+    ['leak', 'Max wall |ξ·n|', 'Maximum normal velocity leakage along exterior walls ∂Σ.'],
+    ['div', 'Mean |∇·ξ|', 'Mean absolute divergence sampled inside Σ.'],
+    ['area', 'Parcel A(t)/A₀ · esc', 'Area ratio of the advected polygon (1.000 = area-preserving) and tracer wall escapes.'],
+  ];
+  stats.innerHTML = defs.map(([key, label, tip]) => (
+    `<div class="stat-box paired-stat" data-tip="${tip}">` +
+    `<div class="stat-label">${label}</div>` +
+    `<div class="stat-pair"><span class="paired-prop" id="fld-p-${key}">—</span><span class="paired-base" id="fld-b-${key}" hidden></span></div>` +
+    `</div>`
+  )).join('');
+  stats.dataset.built = '1';
+}
+
+function updateFieldsLiveTelemetry() {
+  const fit = ctxData.fieldFit;
+  if (!fit) return;
+  ensurePairedFieldStatsDOM();
+  const tel = ctxData.escapeStats2D || stage.getFieldTelemetry();
+  const pArea = document.getElementById('fld-p-area');
+  const bArea = document.getElementById('fld-b-area');
+  if (pArea) pArea.textContent = `Prop: ${tel.propAreaRatio.toFixed(3)} · ${tel.propEscapes} esc`;
+  if (bArea) {
+    if (ctxData.uncFit) {
+      bArea.hidden = false;
+      bArea.textContent = `Base: ${tel.baseAreaRatio.toFixed(3)} · ${tel.baseEscapes} esc`;
+    } else {
+      bArea.hidden = true;
+    }
+  }
 }
 
 function renderFieldsStatsOnly() {
   const fit = ctxData.fieldFit;
+  const unc = ctxData.uncFit;
   const badge = document.getElementById('fld-status-badge');
-  const stats = document.getElementById('fld-stats');
   const jumps = document.getElementById('fld-jumps');
-  if (!fit) { badge.className = 'status-badge'; badge.textContent = 'Select cells'; stats.innerHTML = ''; jumps.innerHTML = ''; return; }
-  const regime = fit.numEqs === 0 ? 'No pins' : fit.nullity > 0 ? `Underdetermined (${fit.nullity}D ker)` : fit.rmse < 1e-6 ? 'Exact fit' : 'Least-squares';
-  badge.className = `status-badge ${fit.nullity > 0 ? 'spog' : 'free'}`;
+  if (!fit) {
+    badge.className = 'status-badge';
+    badge.textContent = 'Select cells';
+    document.getElementById('fld-stats').innerHTML = '';
+    delete document.getElementById('fld-stats').dataset.built;
+    jumps.innerHTML = '';
+    return;
+  }
+  let regime;
+  let badgeCls = 'free';
+  if (fit.numEqs === 0) {
+    regime = `No pins · ${fit.nullity} free DOF${fit.nullity === 1 ? '' : 's'}`;
+    badgeCls = 'spog';
+  } else if (fit.isolatedNull) {
+    regime = 'Isolated null mode (0 at pins)';
+    badgeCls = 'spog';
+  } else if (fit.nullity > 0 && fit.rmse < 1e-6) {
+    regime = `Exact fit · +${fit.nullity} free DOF${fit.nullity === 1 ? '' : 's'}`;
+  } else if (fit.nullity === 0 && fit.rmse < 1e-6) {
+    regime = 'Unique exact fit';
+  } else {
+    regime = 'Least-squares fit';
+  }
+  badge.className = `status-badge ${badgeCls}`;
   badge.textContent = regime;
-  const tel = ctxData.escapeStats2D || stage.getFieldTelemetry();
-  const uncNote = ctxData.uncFit ? ` (base ${ctxData.uncFit.maxLeak.toFixed(2)})` : '';
-  const areaStr = ctxData.uncFit
-    ? `${tel.propAreaRatio.toFixed(3)} (base ${tel.baseAreaRatio.toFixed(2)})`
-    : tel.propAreaRatio.toFixed(3);
-  const escStr = ctxData.uncFit
-    ? `${tel.propEscapes} (base ${tel.baseEscapes})`
-    : `${tel.propEscapes}`;
-  stats.innerHTML = [
-    ['Space dim', `${fit.dim}`, 'Dimension of the constrained piecewise polynomial space V(Σ).'],
-    ['Rank / Eqs', `${fit.rank} / ${fit.numEqs}`, 'Effective rank of the pin observation matrix (2 rows/vel, 1 row/vortex).'],
-    ['Max |ξ·n|', `${fit.maxLeak < 1e-10 ? '<1e-10' : fit.maxLeak.toExponential(1)}${uncNote}`, 'Maximum normal velocity leakage along exterior walls ∂Σ.'],
-    ['Mean |∇·ξ|', fit.meanDiv < 1e-10 ? '<1e-10' : fit.meanDiv.toExponential(1), 'Mean absolute divergence sampled inside Σ.'],
-    ['Area A/A₀', areaStr, 'Exact shoelace area ratio of the advected fluid parcel (1.000 = volume/area-preserving).'],
-    ['Wall escapes', escStr, 'Active tracer trajectories breaching exterior walls ∂Σ.'],
-  ].map(([k, v, tip]) => `<div class="stat-box" data-tip="${tip}"><div class="stat-label">${k}</div><div class="stat-val">${v}</div></div>`).join('');
 
+  ensurePairedFieldStatsDOM();
+  const fmt = (v) => (v < 1e-10 ? '<1e-10' : v.toExponential(1));
+  const setPair = (key, pTxt, bTxt) => {
+    const pEl = document.getElementById(`fld-p-${key}`);
+    const bEl = document.getElementById(`fld-b-${key}`);
+    if (pEl) pEl.textContent = `Prop: ${pTxt}`;
+    if (bEl) {
+      bEl.hidden = !unc;
+      if (unc) bEl.textContent = `Base: ${bTxt}`;
+    }
+  };
+  setPair('rmse', fmt(fit.rmse), unc ? fmt(unc.rmse) : '');
+  setPair('leak', fmt(fit.maxLeak), unc ? fmt(unc.maxLeak) : '');
+  setPair('div', fmt(fit.meanDiv), unc ? fmt(unc.meanDiv) : '');
+  updateFieldsLiveTelemetry();
+
+  const outPins = (store.state.velPins.length + store.state.vortexPins.length) - (fit.activeVelCount + fit.activeVortCount);
+  document.getElementById('fld-tech-summary').textContent =
+    `Details: dim ${fit.dim}${unc ? ` vs ${unc.dim}` : ''} · rank ${fit.rank}/${fit.numEqs}${outPins > 0 ? ` · ${outPins} outside Σ` : ''}`;
   if (ctxData.complex?.interiorEdgeCount > 0) {
     jumps.innerHTML = ['C⁰ jump', 'C¹ jump', 'C² jump'].map((lbl, ord) => {
       const val = fit.seamJumps[ord];
       return `<div class="jump-box ${val < 1e-7 ? 'smooth' : 'rough'}" data-tip="Max component jump across interior seams at derivative order ${ord}.">${lbl}: ${val < 1e-10 ? '<1e-10' : val.toExponential(1)}</div>`;
     }).join('');
-  } else jumps.innerHTML = '<div class="jump-box" style="grid-column:1/-1">Single convex cell — no interior seams.</div>';
+  } else {
+    jumps.innerHTML = '<div class="jump-box" style="grid-column:1/-1">Single convex cell — no interior seams.</div>';
+  }
+  const sr = document.getElementById('stage-sr-summary');
+  if (sr) {
+    sr.textContent = `${regime}. Max wall leakage ${fmt(fit.maxLeak)}, mean divergence ${fmt(fit.meanDiv)}.`;
+  }
 }
 
 function renderFields3DPanels() {
@@ -1611,6 +2104,7 @@ function renderFields3DPanels() {
   document.getElementById('f3d-slab-only').checked = f3.slabOnly;
   document.getElementById('f3d-slice-pos').value = String(f3.slicePos);
   document.getElementById('f3d-slice-pos-val').textContent = f3.slicePos.toFixed(2);
+  document.getElementById('f3d-slice-pos-row').hidden = f3.sliceAxis === 'none';
   document.getElementById('f3d-show-streaks').checked = f3.showStreaks;
   document.getElementById('f3d-show-parcel').checked = f3.showParcel;
   document.getElementById('f3d-show-leak').checked = f3.showLeakTint;
@@ -1618,9 +2112,6 @@ function renderFields3DPanels() {
   for (const btn of document.querySelectorAll('#f3d-slice-group button')) {
     btn.setAttribute('aria-pressed', String(btn.dataset.axis === f3.sliceAxis));
   }
-  const p3Btn = document.getElementById('f3d-play-btn');
-  p3Btn.textContent = fs.playing ? 'Pause' : 'Play';
-  p3Btn.setAttribute('aria-pressed', String(fs.playing));
 
   if (!ctxData.data3d) return;
   const { poly, baseFit, propFit, tanDim } = ctxData.data3d;
@@ -1664,6 +2155,15 @@ function renderFields3DTableOnly() {
     </thead>
     <tbody>
       <tr>
+        <td>Proposed (Tangent + Div-Free)</td>
+        <td>${propFit.dim}</td>
+        <td class="metric-good">${(100 * propFit.relErr).toFixed(1)}%</td>
+        <td class="${propFit.maxLeak < 1e-8 ? 'metric-good' : 'metric-warn'}">${fmtExp(propFit.maxLeak)}</td>
+        <td class="${propFit.meanDiv < 1e-8 ? 'metric-good' : 'metric-warn'}">${fmtExp(propFit.meanDiv)}</td>
+        <td class="${eClass(tel.propEscapes)}">${tel.propEscapes} / ${tel.totalTracers}</td>
+        <td class="${vClass(tel.propVolRatio)}">${tel.propVolRatio.toFixed(3)}</td>
+      </tr>
+      <tr>
         <td>Baseline (${baseLabel})</td>
         <td>${baseFit.dim}</td>
         <td>${(100 * baseFit.relErr).toFixed(1)}%</td>
@@ -1671,15 +2171,6 @@ function renderFields3DTableOnly() {
         <td class="${baseFit.meanDiv < 1e-8 ? 'metric-good' : 'metric-bad'}">${fmtExp(baseFit.meanDiv)}</td>
         <td class="${eClass(tel.baseEscapes)}">${tel.baseEscapes} / ${tel.totalTracers}</td>
         <td class="${vClass(tel.baseVolRatio)}">${tel.baseVolRatio.toFixed(3)}</td>
-      </tr>
-      <tr>
-        <td>Proposed (Div-Free + Tangent)</td>
-        <td>${propFit.dim}</td>
-        <td class="metric-good">${(100 * propFit.relErr).toFixed(1)}%</td>
-        <td class="${propFit.maxLeak < 1e-8 ? 'metric-good' : 'metric-warn'}">${fmtExp(propFit.maxLeak)}</td>
-        <td class="${propFit.meanDiv < 1e-8 ? 'metric-good' : 'metric-warn'}">${fmtExp(propFit.meanDiv)}</td>
-        <td class="${eClass(tel.propEscapes)}">${tel.propEscapes} / ${tel.totalTracers}</td>
-        <td class="${vClass(tel.propVolRatio)}">${tel.propVolRatio.toFixed(3)}</td>
       </tr>
     </tbody>
   `;
@@ -1705,16 +2196,32 @@ function renderAll({ skipAlgebraUI = false } = {}) {
 }
 
 function switchMode(mode, { fit = false } = {}) {
-  togglePresetCatalog(false);
+  togglePresetCatalog(null);
+  toggleViewMenu(false);
+  guideMoreOpen = false;
   const s = store.state;
   s.mode = mode;
   s.showConingPanel = mode === 'arrangements';
+  if (mode === 'arrangements' && s.coningSubmode === 'shi-ish' && s.presetId !== 'shi_3' && s.presetId !== 'ish_3') {
+    s.coningSubmode = 'rp2';
+  }
   probePill.textContent = '(0.00, 0.00)';
   stage.clearPendingStep();
-  const hashName = mode === 'fields' && s.fieldDim === '3d' ? 'fields3d' : mode;
-  history.replaceState(null, '', `#${hashName}?preset=${s.presetId}`);
+  syncUrl();
   recompute({ fit });
   syncParticleLoop();
+}
+
+function performUndoRedo(isRedo = false) {
+  const s = store.state;
+  if (s.mode === 'fields' && s.fieldDim === '3d') return false;
+  const prevPreset = s.presetId;
+  const ok = isRedo ? store.redo() : store.undo();
+  if (!ok) return false;
+  syncUrl();
+  recompute({ fit: s.presetId !== prevPreset });
+  syncParticleLoop();
+  return true;
 }
 
 // --- Event Wiring ---
@@ -1723,7 +2230,17 @@ for (const a of document.querySelectorAll('.tab-bar a')) {
 }
 document.getElementById('btn-prev-preset').addEventListener('click', () => stepPreset(-1));
 document.getElementById('btn-next-preset').addEventListener('click', () => stepPreset(1));
-document.getElementById('btn-browse-presets').addEventListener('click', () => togglePresetCatalog());
+document.getElementById('btn-browse-2d').addEventListener('click', () => togglePresetCatalog('2d'));
+document.getElementById('btn-browse-3d').addEventListener('click', () => togglePresetCatalog('3d'));
+document.getElementById('preset-more-toggle').addEventListener('click', () => {
+  guideMoreOpen = !guideMoreOpen;
+  renderPresetsUI();
+});
+document.getElementById('preset-guide-action').addEventListener('click', (e) => {
+  const actId = e.currentTarget.dataset.actionId;
+  if (actId) runGuideAction(actId);
+});
+document.getElementById('tb-view-btn').addEventListener('click', () => toggleViewMenu());
 document.getElementById('btn-reset-preset').addEventListener('click', () => {
   const s = store.state;
   if (s.mode === 'fields' && s.fieldDim === '3d') {
@@ -1742,8 +2259,8 @@ document.getElementById('btn-reset-preset').addEventListener('click', () => {
     select2DPreset(s.presetId);
   }
 });
-document.getElementById('btn-undo').addEventListener('click', () => { if (store.undo()) recompute(); });
-document.getElementById('btn-redo').addEventListener('click', () => { if (store.redo()) recompute(); });
+document.getElementById('btn-undo').addEventListener('click', () => performUndoRedo(false));
+document.getElementById('btn-redo').addEventListener('click', () => performUndoRedo(true));
 
 // GeoGebra Algebra Input Bar
 document.getElementById('algebra-input-form').addEventListener('submit', (e) => {
@@ -1794,11 +2311,12 @@ document.getElementById('tb-toggle-cone-view').addEventListener('click', () => {
 });
 document.getElementById('cone-mode-3d').addEventListener('click', () => { store.state.coningSubmode = '3d'; renderToolbar(); coningView.draw(); });
 document.getElementById('cone-mode-rp2').addEventListener('click', () => { store.state.coningSubmode = 'rp2'; renderToolbar(); coningView.draw(); });
+document.getElementById('cone-mode-shi-ish').addEventListener('click', () => { store.state.coningSubmode = 'shi-ish'; renderToolbar(); coningView.draw(); });
 document.getElementById('cone-cam-reset').addEventListener('click', () => coningView.resetCamera());
 
-document.getElementById('dock-grid').addEventListener('click', () => { store.state.viewPrefs.showGrid = !store.state.viewPrefs.showGrid; renderToolbar(); stage.draw(); });
-document.getElementById('dock-axes').addEventListener('click', () => { store.state.viewPrefs.showAxes = !store.state.viewPrefs.showAxes; renderToolbar(); stage.draw(); });
-document.getElementById('dock-labels').addEventListener('click', () => { store.state.viewPrefs.showLabels = !store.state.viewPrefs.showLabels; renderToolbar(); stage.draw(); });
+document.getElementById('view-grid').addEventListener('change', (e) => { store.state.viewPrefs.showGrid = e.target.checked; stage.draw(); });
+document.getElementById('view-axes').addEventListener('change', (e) => { store.state.viewPrefs.showAxes = e.target.checked; stage.draw(); });
+document.getElementById('view-labels').addEventListener('change', (e) => { store.state.viewPrefs.showLabels = e.target.checked; stage.draw(); });
 document.getElementById('tb-zoom-in').addEventListener('click', () => stage.zoomBy(1.22));
 document.getElementById('tb-zoom-out').addEventListener('click', () => stage.zoomBy(1 / 1.22));
 document.getElementById('tb-fit').addEventListener('click', () => { stage.fitView(ctxData.analysis, ctxData.complex); stage.draw(); });
@@ -1821,24 +2339,6 @@ document.getElementById('btn-reset-m1').addEventListener('click', () => {
 });
 
 // Addition–Deletion actions
-document.getElementById('btn-dec-m').addEventListener('click', () => {
-  const id = store.state.selectedLineId;
-  if (id === null) return;
-  store.commit((s) => {
-    const line = s.lines.find((l) => l.id === id);
-    if (line) line.multiplicity = Math.max(1, getLineMultiplicity(line) - 1);
-  });
-  recompute();
-});
-document.getElementById('btn-inc-m').addEventListener('click', () => {
-  const id = store.state.selectedLineId;
-  if (id === null) return;
-  store.commit((s) => {
-    const line = s.lines.find((l) => l.id === id);
-    if (line) line.multiplicity = Math.min(9, getLineMultiplicity(line) + 1);
-  });
-  recompute();
-});
 document.getElementById('btn-toggle-selected-line').addEventListener('click', () => {
   const id = store.state.selectedLineId;
   if (id === null) return;
@@ -1892,27 +2392,22 @@ document.getElementById('ch-separate-btn').addEventListener('click', () => {
   recompute();
 });
 
-// Close preset catalog when clicking outside #preset-bar
+// Close preset catalog and View popover when clicking outside
 document.addEventListener('pointerdown', (e) => {
-  if (presetCatalogOpen) {
+  if (presetCatalogKind !== null) {
     const bar = document.getElementById('preset-bar');
-    if (bar && !bar.contains(e.target)) togglePresetCatalog(false);
+    if (bar && !bar.contains(e.target)) togglePresetCatalog(null);
+  }
+  if (viewMenuOpen) {
+    const wrap = document.getElementById('tb-view-wrap');
+    if (wrap && !wrap.contains(e.target)) toggleViewMenu(false);
   }
 });
 
-// Fields 2D/3D switcher & shared PIV toolbar controls
-for (const btn of document.querySelectorAll('#fld-dim-switch button')) {
-  btn.addEventListener('click', () => {
-    togglePresetCatalog(false);
-    store.state.fieldDim = btn.dataset.fdim;
-    const hashName = store.state.fieldDim === '3d' ? 'fields3d' : 'fields';
-    history.replaceState(null, '', `#${hashName}?preset=${store.state.presetId}`);
-    recompute({ fit: store.state.fieldDim === '2d' });
-    syncParticleLoop();
-  });
-}
+// Shared PIV toolbar playback & 3D camera reset controls
 const toggleFieldPlay = () => {
   store.state.fieldSettings.playing = !store.state.fieldSettings.playing;
+  if (store.state.fieldSettings.playing) explicitPlayOverride = true;
   renderToolbar();
   if (store.state.fieldDim === '3d') renderFields3DPanels();
   else renderFieldsPanels();
@@ -1930,28 +2425,28 @@ const replayFieldAnim = () => {
 };
 document.getElementById('tb-fld-play').addEventListener('click', toggleFieldPlay);
 document.getElementById('tb-fld-replay').addEventListener('click', replayFieldAnim);
+document.getElementById('tb-f3d-cam-reset').addEventListener('click', () => field3dView.resetCamera());
 
 // Fields 2D controls
 document.getElementById('fld-select-all').addEventListener('click', () => {
   store.commit((s) => {
-    s.selectedChamberCentroids = ctxData.analysis.chambers.filter((c) => c.bounded).map((c) => c.centroid.slice());
-    s.userClearedDomain = false;
+    const allIdx = ctxData.analysis.chambers.map((c, i) => (c.bounded ? i : -1)).filter((i) => i >= 0);
+    syncSelectionFromIndices(s, allIdx);
   });
   recompute();
 });
 document.getElementById('fld-clear-cells').addEventListener('click', () => {
   store.commit((s) => {
-    s.selectedChamberCentroids = [];
-    s.userClearedDomain = true;
+    syncSelectionFromIndices(s, []);
   });
   recompute();
 });
 document.getElementById('fld-tangential').addEventListener('change', (e) => {
-  store.commit((s) => { s.fieldSettings.tangential = e.target.checked; s.fieldSettings.kernelAmp = 0; });
+  store.commit((s) => { s.fieldSettings.tangential = e.target.checked; resetFreeModes(s.fieldSettings); });
   recompute();
 });
 document.getElementById('fld-divfree').addEventListener('change', (e) => {
-  store.commit((s) => { s.fieldSettings.divFree = e.target.checked; s.fieldSettings.kernelAmp = 0; });
+  store.commit((s) => { s.fieldSettings.divFree = e.target.checked; resetFreeModes(s.fieldSettings); });
   recompute();
 });
 document.getElementById('fld-compare-unc').addEventListener('change', (e) => {
@@ -1975,10 +2470,9 @@ document.getElementById('fld-show-particles').addEventListener('change', (e) => 
 document.getElementById('fld-show-parcel').addEventListener('change', (e) => {
   store.state.fieldSettings.showParcel = e.target.checked;
   if (e.target.checked) stage.resetParcel(ctxData.complex);
+  renderToolbar();
   syncParticleLoop(); stage.draw();
 });
-document.getElementById('fld-particles-btn').addEventListener('click', toggleFieldPlay);
-document.getElementById('fld-replay-btn').addEventListener('click', replayFieldAnim);
 
 // Fields 3D controls
 document.getElementById('f3d-baseline-mode').addEventListener('change', (e) => {
@@ -2036,21 +2530,49 @@ document.getElementById('f3d-show-probes').addEventListener('change', (e) => {
   store.state.field3d.showProbes = e.target.checked;
   field3dView.draw();
 });
-document.getElementById('f3d-play-btn').addEventListener('click', toggleFieldPlay);
-document.getElementById('f3d-replay-btn').addEventListener('click', replayFieldAnim);
-document.getElementById('f3d-cam-reset').addEventListener('click', () => field3dView.resetCamera());
 for (const btn of document.querySelectorAll('#fld-smooth-group button')) {
   btn.addEventListener('click', () => {
-    store.commit((s) => { s.fieldSettings.smoothness = Number(btn.dataset.smooth); s.fieldSettings.kernelAmp = 0; });
+    store.commit((s) => { s.fieldSettings.smoothness = Number(btn.dataset.smooth); resetFreeModes(s.fieldSettings); });
+    stage.flashSeams();
     recompute();
   });
 }
-document.getElementById('fld-degree').addEventListener('input', (e) => {
-  store.state.fieldSettings.degree = Number(e.target.value);
-  store.state.fieldSettings.kernelAmp = 0;
-  document.getElementById('fld-deg-val').textContent = e.target.value;
-  recomputeFields(); stage.invalidateHeatmap(); renderFieldsPanels(); stage.draw();
-});
+
+function bindUndoableRange(el, onInputVal, onAfterEnd) {
+  let dirty = false;
+  el.addEventListener('input', () => {
+    if (!dirty) {
+      store.beginGesture();
+      dirty = true;
+    }
+    onInputVal(Number(el.value));
+  });
+  const finish = () => {
+    if (!dirty) return;
+    dirty = false;
+    store.endGesture();
+    onAfterEnd?.();
+  };
+  el.addEventListener('change', finish);
+  el.addEventListener('pointerup', finish);
+  el.addEventListener('pointercancel', finish);
+  el.addEventListener('blur', finish);
+}
+
+bindUndoableRange(
+  document.getElementById('fld-degree'),
+  (deg) => {
+    store.state.fieldSettings.degree = deg;
+    resetFreeModes(store.state.fieldSettings);
+    document.getElementById('fld-deg-val').textContent = String(deg);
+    recomputeFields();
+    stage.invalidateHeatmap();
+    renderToolbar();
+    renderFieldsPanels();
+    stage.draw();
+  },
+  () => recompute(),
+);
 document.getElementById('fld-loocv-btn').addEventListener('click', () => {
   const note = document.getElementById('fld-loocv-note');
   if (!ctxData.complex?.cells.length) { note.textContent = 'Select at least one chamber first.'; return; }
@@ -2060,25 +2582,190 @@ document.getElementById('fld-loocv-btn').addEventListener('click', () => {
     tangential: fs.tangential, divFree: fs.divFree, smoothness: fs.smoothness, minDeg: 1, maxDeg: 7,
   });
   if (res.bestDegree === null) { note.textContent = 'Add more pins so at least one degree is overdetermined (rank < #eqs).'; return; }
-  store.commit((s) => { s.fieldSettings.degree = res.bestDegree; s.fieldSettings.kernelAmp = 0; });
+  store.commit((s) => { s.fieldSettings.degree = res.bestDegree; resetFreeModes(s.fieldSettings); });
   note.textContent = `LOO-CV selected k = ${res.bestDegree}: ` + res.scores.filter((x) => Number.isFinite(x.score)).map((x) => `k${x.degree}:${x.score.toExponential(1)}`).join(' · ');
   recompute();
 });
-document.getElementById('fld-kernel-mode').addEventListener('change', (e) => {
-  store.state.fieldSettings.kernelMode = Number(e.target.value);
-  recomputeFields(); stage.invalidateHeatmap(); stage.draw();
+
+// Toggleable Selected Pin numeric editor controls
+const getSelectedPinObj = () => {
+  const s = store.state;
+  if (!s.selectedPin) return null;
+  const list = s.selectedPin.kind === 'vel' ? s.velPins : s.vortexPins;
+  return list.find((p) => p.id === s.selectedPin.id) || null;
+};
+
+document.getElementById('tb-pin-inspector').addEventListener('click', () => {
+  const s = store.state;
+  const fs = s.fieldSettings;
+  const isOpen = Boolean(fs.showPinInspector && s.selectedPin);
+  if (isOpen) {
+    fs.showPinInspector = false;
+  } else {
+    fs.showPinInspector = true;
+    if (!s.selectedPin) {
+      if (s.velPins.length) s.selectedPin = { kind: 'vel', id: s.velPins[0].id };
+      else if (s.vortexPins.length) s.selectedPin = { kind: 'vortex', id: s.vortexPins[0].id };
+    }
+  }
+  renderToolbar();
+  renderFieldsPanels();
+  stage.draw();
 });
-document.getElementById('fld-kappa').addEventListener('input', (e) => {
-  store.state.fieldSettings.kernelAmp = Number(e.target.value);
-  document.getElementById('fld-kappa-val').textContent = store.state.fieldSettings.kernelAmp.toFixed(2);
-  recomputeFields(); stage.invalidateHeatmap(); renderFieldsStatsOnly(); stage.draw();
+document.getElementById('pin-insp-close').addEventListener('click', () => {
+  store.state.fieldSettings.showPinInspector = false;
+  renderToolbar();
+  renderFieldsPanels();
+});
+document.getElementById('pin-insp-del').addEventListener('click', () => {
+  const sel = store.state.selectedPin;
+  if (!sel) return;
+  store.commit((s) => {
+    if (sel.kind === 'vel') s.velPins = s.velPins.filter((p) => p.id !== sel.id);
+    else s.vortexPins = s.vortexPins.filter((p) => p.id !== sel.id);
+    s.selectedPin = null;
+    resetFreeModes(s.fieldSettings);
+  });
+  recompute();
+});
+document.getElementById('pin-insp-flip').addEventListener('click', () => {
+  const sel = store.state.selectedPin;
+  if (!sel || sel.kind !== 'vel') return;
+  store.commit((s) => {
+    const p = s.velPins.find((x) => x.id === sel.id);
+    if (p) { p.u = -p.u; p.v = -p.v; }
+  });
+  recompute();
+});
+
+const bindPinNumberInput = (id, applyFn, formatFn, { commitOnInput = true } = {}) => {
+  const el = document.getElementById(id);
+  let openedGesture = false;
+  let dirtyPinKey = null;
+  const currentPinKey = () => (store.state.selectedPin ? `${store.state.selectedPin.kind}:${store.state.selectedPin.id}` : null);
+  el.addEventListener('input', () => {
+    const key = currentPinKey();
+    const pin = getSelectedPinObj();
+    if (!pin || !key) return;
+    dirtyPinKey = key;
+    if (!commitOnInput) return;
+    const raw = el.value.trim();
+    if (raw === '' || raw === '-' || raw === '.') return;
+    const val = Number(raw);
+    if (!Number.isFinite(val)) return;
+    if (!openedGesture) { store.beginGesture(); openedGesture = true; }
+    applyFn(pin, val);
+    recomputeFields();
+    stage.invalidateHeatmap();
+    renderFieldsPanels();
+    stage.draw();
+  });
+  const finish = () => {
+    const key = currentPinKey();
+    const matchesOrigin = dirtyPinKey !== null && dirtyPinKey === key;
+    const pin = getSelectedPinObj();
+    const raw = el.value.trim();
+    const val = Number(raw);
+    let committed = false;
+    if (matchesOrigin && pin && !commitOnInput && raw !== '' && Number.isFinite(val)) {
+      if (!openedGesture) { store.beginGesture(); openedGesture = true; }
+      applyFn(pin, val);
+      committed = true;
+    }
+    const shouldEnd = openedGesture;
+    dirtyPinKey = null;
+    openedGesture = false;
+    if (shouldEnd) {
+      store.endGesture();
+      committed = true;
+    }
+    if (pin) el.value = formatFn(pin);
+    if (committed) recompute();
+  };
+  el.addEventListener('change', finish);
+  el.addEventListener('blur', finish);
+};
+
+bindPinNumberInput(
+  'pin-insp-x',
+  (p, val) => { const [cx, cy] = clampPointToComplex(ctxData.complex, val, p.y); p.x = cx; p.y = cy; },
+  (p) => p.x.toFixed(2),
+  { commitOnInput: false },
+);
+bindPinNumberInput(
+  'pin-insp-y',
+  (p, val) => { const [cx, cy] = clampPointToComplex(ctxData.complex, p.x, val); p.x = cx; p.y = cy; },
+  (p) => p.y.toFixed(2),
+  { commitOnInput: false },
+);
+bindPinNumberInput(
+  'pin-insp-u',
+  (p, val) => { p.u = Math.max(-10, Math.min(10, val)); },
+  (p) => p.u.toFixed(2),
+);
+bindPinNumberInput(
+  'pin-insp-v',
+  (p, val) => { p.v = Math.max(-10, Math.min(10, val)); },
+  (p) => p.v.toFixed(2),
+);
+bindPinNumberInput(
+  'pin-insp-omega',
+  (p, val) => { p.omega = Math.max(-30, Math.min(30, val)); },
+  (p) => p.omega.toFixed(2),
+);
+
+const omegaRangeEl = document.getElementById('pin-insp-omega-range');
+bindUndoableRange(
+  omegaRangeEl,
+  (val) => {
+    const pin = getSelectedPinObj();
+    if (!pin || store.state.selectedPin?.kind !== 'vortex') return;
+    pin.omega = val;
+    setInputValIfUnfocused(document.getElementById('pin-insp-omega'), pin.omega.toFixed(2));
+    recomputeFields();
+    stage.invalidateHeatmap();
+    stage.draw();
+    renderFieldsStatsOnly();
+  },
+  () => recompute(),
+);
+
+// Unpinned flow modes controls
+for (let j = 0; j < 3; j++) {
+  const sl = document.getElementById(`fld-free-w${j}`);
+  sl.addEventListener('input', () => {
+    const val = Number(sl.value);
+    if (!Array.isArray(store.state.fieldSettings.freeWeights)) store.state.fieldSettings.freeWeights = [0, 0, 0];
+    store.state.fieldSettings.freeWeights[j] = val;
+    document.getElementById(`fld-free-val-${j}`).textContent = val.toFixed(2);
+    recomputeFields();
+    stage.invalidateHeatmap();
+    renderFieldsStatsOnly();
+    stage.draw();
+  });
+}
+document.getElementById('fld-isolate-null').addEventListener('change', (e) => {
+  store.state.fieldSettings.isolateNullMode = e.target.checked;
+  recomputeFields();
+  stage.invalidateHeatmap();
+  stage.resetParticles(ctxData.complex);
+  renderToolbar();
+  renderPresetsUI();
+  renderFieldsPanels();
+  stage.draw();
 });
 document.getElementById('fld-kappa-reset').addEventListener('click', () => {
-  store.state.fieldSettings.kernelAmp = 0;
-  recomputeFields(); stage.invalidateHeatmap(); renderFieldsPanels(); stage.draw();
+  resetFreeModes(store.state.fieldSettings);
+  recomputeFields();
+  stage.invalidateHeatmap();
+  stage.resetParticles(ctxData.complex);
+  renderToolbar();
+  renderPresetsUI();
+  renderFieldsPanels();
+  stage.draw();
 });
 document.getElementById('fld-clear-pins').addEventListener('click', () => {
-  store.commit((s) => { s.velPins = []; s.vortexPins = []; s.selectedPin = null; s.fieldSettings.kernelAmp = 0; });
+  store.commit((s) => { s.velPins = []; s.vortexPins = []; s.selectedPin = null; resetFreeModes(s.fieldSettings); });
   document.getElementById('fld-loocv-note').textContent = '';
   recompute();
 });
@@ -2100,34 +2787,42 @@ document.getElementById('fld-sample-btn').addEventListener('click', () => {
       }
     }
   }
-  store.commit((s) => { s.velPins = pts.map((p) => ({ id: s.nextPinId++, ...p })); s.vortexPins = []; s.selectedPin = null; s.fieldSettings.kernelAmp = 0; });
+  store.commit((s) => { s.velPins = pts.map((p) => ({ id: s.nextPinId++, ...p })); s.vortexPins = []; s.selectedPin = null; resetFreeModes(s.fieldSettings); });
   recompute();
 });
 
-// Keyboard shortcuts (Esc -> close catalog / Move, [ / ] -> step preset, Undo/Redo, Delete, tool keys, Arrow nudge)
+// Keyboard shortcuts (Esc -> close menus / Move, [ / ] -> step preset, Undo/Redo, Delete, tool keys, Arrow nudge)
 window.addEventListener('keydown', (e) => {
+  const isTextInput = e.target.matches('input[type="text"], input[type="number"], input:not([type]), textarea');
+  const isControlInput = e.target.matches('input[type="range"], select');
   if (e.key === 'Escape') {
-    if (presetCatalogOpen) { togglePresetCatalog(false); return; }
+    if (viewMenuOpen) { toggleViewMenu(false); return; }
+    if (presetCatalogKind !== null) { togglePresetCatalog(null); return; }
     hideContextMenu();
     hideInlineEditor();
     stage.clearPendingStep();
-    if (!e.target.matches('input, select, textarea')) {
+    if (!isTextInput) {
       store.setTool(store.state.mode === 'fields' ? 'edit-pins' : 'select');
       renderToolbar();
       stage.draw();
     }
     return;
   }
-  if (e.target.matches('input, select, textarea')) return;
+  if (isTextInput) return;
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); performUndoRedo(false); return; }
+  if ((mod && e.key.toLowerCase() === 'y') || (mod && e.key.toLowerCase() === 'z' && e.shiftKey)) { e.preventDefault(); performUndoRedo(true); return; }
+  if (isControlInput) return;
   if (e.key === '[' && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); stepPreset(-1); return; }
   if (e.key === ']' && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); stepPreset(1); return; }
-  const mod = e.ctrlKey || e.metaKey;
-  if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); if (store.undo()) recompute(); return; }
-  if ((mod && e.key.toLowerCase() === 'y') || (mod && e.key.toLowerCase() === 'z' && e.shiftKey)) { e.preventDefault(); if (store.redo()) recompute(); return; }
 
   const s = store.state;
+  const isFields2D = s.mode === 'fields' && s.fieldDim === '2d';
+  const isFields3D = s.mode === 'fields' && s.fieldDim === '3d';
+  if (isFields3D) return;
+
   if (e.key === 'Delete' || e.key === 'Backspace') {
-    if (s.mode === 'fields' && s.selectedPin) {
+    if (isFields2D && s.selectedPin) {
       e.preventDefault();
       store.commit((st) => {
         if (st.selectedPin.kind === 'vel') st.velPins = st.velPins.filter((p) => p.id !== st.selectedPin.id);
@@ -2180,12 +2875,16 @@ window.addEventListener('keydown', (e) => {
       }
       return;
     }
-    if (s.mode === 'fields' && s.selectedPin) {
+    if (isFields2D && s.selectedPin) {
       e.preventDefault();
       store.commit((st) => {
         const list = st.selectedPin.kind === 'vel' ? st.velPins : st.vortexPins;
         const p = list.find((x) => x.id === st.selectedPin.id);
-        if (p) { p.x += dx * stepNum; p.y += dy * stepNum; }
+        if (p) {
+          const [cx, cy] = clampPointToComplex(ctxData.complex, p.x + dx * stepNum, p.y + dy * stepNum);
+          p.x = cx;
+          p.y = cy;
+        }
       });
       recompute();
       return;
@@ -2206,24 +2905,35 @@ window.addEventListener('keydown', (e) => {
   }
 
   const k = e.key.toLowerCase();
-  if (k === 'v') { store.setTool(s.mode === 'fields' ? 'edit-pins' : 'select'); stage.clearPendingStep(); renderToolbar(); }
+  if (k === 'v') { store.setTool(isFields2D ? 'edit-pins' : 'select'); stage.clearPendingStep(); renderToolbar(); }
   else if (k === 'p' && s.mode !== 'fields') { store.setTool('point'); stage.clearPendingStep(); renderToolbar(); }
   else if (k === 'l' && s.mode !== 'fields') { store.setTool('add-line'); stage.clearPendingStep(); renderToolbar(); }
   else if (k === 'g' && s.mode !== 'fields') { store.setTool('parallel'); stage.clearPendingStep(); renderToolbar(); }
   else if (k === 't' && s.mode !== 'fields') { store.setTool('perp'); stage.clearPendingStep(); renderToolbar(); }
-  else if (k === 'a' && s.mode === 'fields') { store.setTool('add-vel'); renderToolbar(); }
-  else if (k === 'w' && s.mode === 'fields') { store.setTool('add-vortex'); renderToolbar(); }
-  else if (k === 'd' && s.mode === 'fields') { store.setTool('toggle-cells'); renderToolbar(); }
+  else if (k === 'a' && isFields2D) { store.setTool('add-vel'); renderToolbar(); }
+  else if (k === 'w' && isFields2D) { store.setTool('add-vortex'); renderToolbar(); }
+  else if (k === 'd' && isFields2D) { store.setTool('toggle-cells'); renderToolbar(); }
 });
 
 window.addEventListener('hashchange', () => {
   const next = parseInitialHash();
   const s = store.state;
-  const presetChanged = new URLSearchParams(location.hash.slice(1).split('?')[1]).has('preset') && next.presetId !== s.presetId;
+  const queryPart = location.hash.slice(1).split('?')[1] || '';
+  const hasPresetParam = new URLSearchParams(queryPart).has('preset');
+  const presetChanged = (hasPresetParam || Boolean(next.unknownPreset)) && next.presetId !== s.presetId;
   s.mode = next.mode;
   s.fieldDim = next.fieldDim;
+  if (next.polyId) {
+    const poly = getPolyhedron3D(next.polyId);
+    s.field3d.polyId = poly.id;
+    s.field3d.degree = poly.defaultDegree;
+  }
   s.showConingPanel = next.mode === 'arrangements';
-  togglePresetCatalog(false);
+  presetNoticeText = next.unknownPreset
+    ? `Unknown preset "${next.unknownPreset}" — showing ${getPresetById(next.presetId).shortLabel}.`
+    : '';
+  togglePresetCatalog(null);
+  toggleViewMenu(false);
   if (presetChanged) store.loadPreset(next.presetId, { recordUndo: true, preserveMode: true });
   recompute({ fit: presetChanged || next.mode === 'fields' });
   syncParticleLoop();

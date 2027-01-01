@@ -1,12 +1,25 @@
 // Interactive Coning Visualizer: 3D Central Cone + z=1 Affine Slice, and RP^2 Hemisphere Disk.
 
 import { prepCanvas } from './ui.js';
-import { getLineMultiplicity } from './planar.js';
+import { analyzeArrangement2D, getLineMultiplicity } from './planar.js';
+import { getPresetById, instantiatePresetLines } from './presets.js';
 
 export const LINE_PALETTE = [
   '#006d66', '#ce582a', '#18566c', '#6f377f', '#2f6f4e',
   '#b45309', '#3b5b6e', '#93370e', '#0f766e', '#475569',
 ];
+
+let _shiIshCache = null;
+function getShiIshData() {
+  if (_shiIshCache) return _shiIshCache;
+  const load = (id) => {
+    const p = getPresetById(id);
+    const lines = instantiatePresetLines(p);
+    return { lines, analysis: analyzeArrangement2D(lines, { coned: true }) };
+  };
+  _shiIshCache = { shi: load('shi_3'), ish: load('ish_3') };
+  return _shiIshCache;
+}
 
 export function createConingView(canvas, { getState, getContext, onSelectLine }) {
   let yaw = 0.62;
@@ -241,25 +254,27 @@ export function createConingView(canvas, { getState, getContext, onSelectLine })
     ctx.textAlign = 'left';
   }
 
-  function drawRP2Disk(ctx, w, h, state, ctxData) {
-    const { analysis } = ctxData;
-    const R = Math.min(w, h) * 0.41;
-    const cx = w * 0.5;
-    const cy = h * 0.5;
+  function drawSingleRP2Disk(ctx, cx, cy, R, lines, analysis, opts = {}) {
+    const {
+      coned = true,
+      infMult = 1,
+      selectedLineId = null,
+      title = '',
+      subtitle = '',
+      highlightQuadInf = false,
+      compact = false,
+    } = opts;
     const R0 = 2.4;
-
     const proj = (x, y) => {
       const denom = Math.sqrt(x * x + y * y + R0 * R0);
       return [cx + (x / denom) * R, cy - (y / denom) * R];
     };
 
-    // Disk background
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
     ctx.arc(cx, cy, R, 0, Math.PI * 2);
     ctx.fill();
 
-    // Subtle concentric circles r = 1, 2, 4
     ctx.strokeStyle = '#edf2f0';
     ctx.lineWidth = 1;
     for (const rr of [1, 2, 4]) {
@@ -269,31 +284,27 @@ export function createConingView(canvas, { getState, getContext, onSelectLine })
       ctx.stroke();
     }
 
-    // Clip to disk interior
     ctx.save();
     ctx.beginPath();
     ctx.arc(cx, cy, R, 0, Math.PI * 2);
     ctx.clip();
 
     const colorByLineId = new Map();
-    state.lines.forEach((l, i) => colorByLineId.set(l.id, LINE_PALETTE[i % LINE_PALETTE.length]));
+    lines.forEach((l, i) => colorByLineId.set(l.id, LINE_PALETTE[i % LINE_PALETTE.length]));
 
-    // Draw every affine line as a projective geodesic arc reaching H_inf on the rim
     for (const l of analysis.lines) {
       const len = Math.hypot(l.a, l.b) || 1;
-      // Foot of perpendicular from origin to a*x + b*y = c
       const x0 = (l.a * l.cf) / (len * len);
       const y0 = (l.b * l.cf) / (len * len);
       const tx = -l.b / len;
       const ty = l.a / len;
-      const isSelected = l.id === state.selectedLineId;
+      const isSelected = selectedLineId !== null && l.id === selectedLineId;
       const mult = getLineMultiplicity(l);
       const col = isSelected ? '#ce582a' : (colorByLineId.get(l.id) || '#006d66');
       ctx.strokeStyle = col;
       ctx.beginPath();
       const N = 80;
       for (let i = 0; i <= N; i++) {
-        // tan parameterization covers (-inf, +inf) smoothly to the boundary circle
         const ang = -Math.PI * 0.499 + (i / N) * Math.PI * 0.998;
         const s = R0 * Math.tan(ang);
         const [px, py] = proj(x0 + s * tx, y0 + s * ty);
@@ -308,7 +319,6 @@ export function createConingView(canvas, { getState, getContext, onSelectLine })
         ctx.globalAlpha = 1;
         ctx.lineWidth = isSelected ? 2.4 : 1.7;
         ctx.stroke();
-        // Second subtle shifted arc to visually signal multiplicity >= 2
         ctx.beginPath();
         const shiftWorld = 0.08;
         for (let i = 0; i <= N; i++) {
@@ -322,18 +332,17 @@ export function createConingView(canvas, { getState, getContext, onSelectLine })
         ctx.stroke();
         ctx.restore();
       } else {
-        ctx.lineWidth = isSelected ? 2.6 : 1.5;
+        ctx.lineWidth = isSelected ? 2.6 : (compact ? 1.35 : 1.5);
         ctx.stroke();
       }
     }
 
-    // Finite crossing dots
     for (const pt of analysis.points) {
       const [px, py] = proj(pt.xf, pt.yf);
       const k = pt.multiplicity;
       ctx.fillStyle = k >= 4 ? '#b91c1c' : k === 3 ? '#ce582a' : '#172f39';
       ctx.beginPath();
-      ctx.arc(px, py, k >= 3 ? 4.2 : 2.3, 0, Math.PI * 2);
+      ctx.arc(px, py, k >= 3 ? (compact ? 3.5 : 4.2) : (compact ? 1.9 : 2.3), 0, Math.PI * 2);
       ctx.fill();
       if (k >= 3) {
         ctx.strokeStyle = '#fff';
@@ -344,16 +353,14 @@ export function createConingView(canvas, { getState, getContext, onSelectLine })
 
     ctx.restore();
 
-    // Rim circle = H_inf: z = 0 (concentric double/triple rings for infMultiplicity >= 2)
-    const infMult = Math.max(1, Math.trunc(state.infMultiplicity ?? 1));
     ctx.save();
-    ctx.strokeStyle = state.coned ? '#006d66' : '#64748b';
-    ctx.lineWidth = state.coned ? (infMult >= 2 ? 2.2 : 2.4) : 1.4;
-    ctx.setLineDash(state.coned ? [] : [6, 4]);
+    ctx.strokeStyle = coned ? '#006d66' : '#64748b';
+    ctx.lineWidth = coned ? (infMult >= 2 ? 2.2 : 2.4) : 1.4;
+    ctx.setLineDash(coned ? [] : [6, 4]);
     ctx.beginPath();
     ctx.arc(cx, cy, R, 0, Math.PI * 2);
     ctx.stroke();
-    if (state.coned && infMult >= 2) {
+    if (coned && infMult >= 2) {
       const rings = Math.min(3, infMult);
       for (let rIdx = 1; rIdx < rings; rIdx++) {
         ctx.beginPath();
@@ -364,43 +371,109 @@ export function createConingView(canvas, { getState, getContext, onSelectLine })
     }
     ctx.restore();
 
-    // Infinite points on the rim with weighted coned multiplicity badge
     for (const ip of analysis.infinitePoints) {
       const dx = -ip.b;
       const dy = ip.a;
       const len = Math.hypot(dx, dy) || 1;
-      const isHlLine = ip.lineIds.includes(state.selectedLineId);
+      const isHlLine = selectedLineId !== null && ip.lineIds.includes(selectedLineId);
+      const mult = ip.weightedMultiplicity ?? ip.conedMultiplicity;
+      const isQuadHighlight = highlightQuadInf && mult >= 4;
       for (const sgn of [1, -1]) {
         const ux = (sgn * dx) / len;
         const uy = (sgn * dy) / len;
         const px = cx + ux * R;
         const py = cy - uy * R;
-        const mult = ip.weightedMultiplicity ?? ip.conedMultiplicity;
-        ctx.fillStyle = isHlLine ? '#f59e0b' : (mult >= 3 ? '#ce582a' : '#006d66');
+        if (isQuadHighlight) {
+          ctx.save();
+          ctx.strokeStyle = '#b91c1c';
+          ctx.lineWidth = 2.0;
+          ctx.beginPath();
+          ctx.arc(px, py, 12.2, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+        ctx.fillStyle = isQuadHighlight ? '#b91c1c' : isHlLine ? '#f59e0b' : (mult >= 3 ? '#ce582a' : '#006d66');
         ctx.beginPath();
-        ctx.arc(px, py, mult >= 3 ? 7.6 : 4.4, 0, Math.PI * 2);
+        ctx.arc(px, py, mult >= 3 ? (compact ? 6.8 : 7.6) : (compact ? 3.8 : 4.4), 0, Math.PI * 2);
         ctx.fill();
         ctx.strokeStyle = '#fff';
         ctx.lineWidth = 1.2;
         ctx.stroke();
         if (mult >= 3) {
           ctx.fillStyle = '#fff';
-          ctx.font = '700 8.5px ui-monospace, Consolas, monospace';
+          ctx.font = `700 ${compact ? 7.8 : 8.5}px ui-monospace, Consolas, monospace`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText(String(mult), px, py + 0.5);
         }
       }
     }
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
-    ctx.font = '600 10.5px ui-monospace, Consolas, monospace';
-    ctx.fillStyle = state.coned ? '#006d66' : '#50656e';
+
     ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    if (title) {
+      ctx.font = '700 11.5px "Segoe UI", sans-serif';
+      ctx.fillStyle = '#172f39';
+      ctx.fillText(title, cx, cy - R - 10);
+    }
+    if (subtitle) {
+      ctx.font = '600 9.8px ui-monospace, Consolas, monospace';
+      ctx.fillStyle = highlightQuadInf ? '#b91c1c' : '#50656e';
+      ctx.fillText(subtitle, cx, cy + R + 15);
+    }
+    ctx.textAlign = 'left';
+  }
+
+  function drawRP2Disk(ctx, w, h, state, ctxData) {
+    const { analysis } = ctxData;
+    const R = Math.min(w, h) * 0.41;
+    const infMult = Math.max(1, Math.trunc(state.infMultiplicity ?? 1));
     const rimLbl = state.coned
       ? (infMult >= 2 ? `Boundary = H∞ (×${infMult})` : 'Boundary = H∞ (included)')
       : 'Boundary = H∞ (excluded)';
-    ctx.fillText(rimLbl, cx, cy + R + (infMult >= 2 ? 20 : 15));
+    drawSingleRP2Disk(ctx, w * 0.5, h * 0.5, R, state.lines, analysis, {
+      coned: state.coned,
+      infMult,
+      selectedLineId: state.selectedLineId,
+      subtitle: rimLbl,
+    });
+  }
+
+  function drawShiIshCompare(ctx, w, h) {
+    const { shi, ish } = getShiIshData();
+    const stacked = w < 330;
+    if (stacked) {
+      const R = Math.min(w * 0.36, h * 0.18);
+      drawSingleRP2Disk(ctx, w * 0.5, h * 0.27, R, shi.lines, shi.analysis, {
+        title: 'Shi(3) · exp (1,3,3) · 16 ch',
+        subtitle: 'three 3-fold pts on H∞',
+        compact: true,
+      });
+      drawSingleRP2Disk(ctx, w * 0.5, h * 0.72, R, ish.lines, ish.analysis, {
+        title: 'Ish(3) · exp (1,3,3) · 16 ch',
+        subtitle: '4-fold pt on H∞ (red ring!)',
+        highlightQuadInf: true,
+        compact: true,
+      });
+    } else {
+      const R = Math.min(w * 0.21, h * 0.33);
+      const cy = h * 0.48;
+      drawSingleRP2Disk(ctx, w * 0.26, cy, R, shi.lines, shi.analysis, {
+        title: 'Shi(3) · exp (1,3,3)',
+        subtitle: 'three 3-fold on H∞',
+        compact: true,
+      });
+      drawSingleRP2Disk(ctx, w * 0.74, cy, R, ish.lines, ish.analysis, {
+        title: 'Ish(3) · exp (1,3,3)',
+        subtitle: '4-fold on H∞!',
+        highlightQuadInf: true,
+        compact: true,
+      });
+    }
+    ctx.font = '600 10.2px "Segoe UI", sans-serif';
+    ctx.fillStyle = '#50656e';
+    ctx.textAlign = 'center';
+    ctx.fillText('Same χ(t), exponents (1,3,3), and 16 chambers — different L(A)!', w * 0.5, h - 10);
     ctx.textAlign = 'left';
   }
 
@@ -410,7 +483,9 @@ export function createConingView(canvas, { getState, getContext, onSelectLine })
     if (!ctxData?.analysis) return;
     const { ctx, w, h } = prepCanvas(canvas);
     ctx.clearRect(0, 0, w, h);
-    if (state.coningSubmode === 'rp2') {
+    if (state.coningSubmode === 'shi-ish') {
+      drawShiIshCompare(ctx, w, h);
+    } else if (state.coningSubmode === 'rp2') {
       drawRP2Disk(ctx, w, h, state, ctxData);
     } else {
       draw3DCone(ctx, w, h, state, ctxData);

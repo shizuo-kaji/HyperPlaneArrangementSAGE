@@ -572,8 +572,11 @@ def _solve_design(design, rhs, exact):
         cutoff = np.finfo(float).eps * max(X.shape)
         coeffs, _, rank, singular = lstsq(X, y, cond=cutoff)
         error = X @ coeffs - y
-        scale = np.linalg.norm(y) + singular[0] * np.linalg.norm(coeffs)
-        augmented = rank + int(np.linalg.norm(error) > cutoff * scale)
+        if rank == X.shape[0]:
+            augmented = rank
+        else:
+            scale = np.linalg.norm(y) + singular[0] * np.linalg.norm(coeffs)
+            augmented = rank + int(np.linalg.norm(error) > cutoff * scale)
     else:
         coeffs = np.zeros(X.shape[1])
         error = -y
